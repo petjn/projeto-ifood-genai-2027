@@ -10,6 +10,10 @@ PORQUES = {
         "75% dos 400 mil restaurantes parceiros só operam com delivery, e o cliente do iFood ainda pensa em pedir, não em sair. "
         "O Voltinha transforma \"tô com fome de quê?\" em um lugar, com rota, espera e benefícios, numa conversa. "
         "Aqui a IA faz sentido: entende o pedido com as palavras da pessoa e junta várias buscas numa resposta."),
+    "mapa": ("Mapa", "Por que o mapa acima da conversa?",
+        "Escolher onde comer é também ver onde fica. O mapa mostra a pessoa e os restaurantes ao redor; quando o Voltinha "
+        "cita lugares, ficam só eles, e um toque no ícone abre preço médio, benefícios de hoje e endereço. "
+        "Usa OpenStreetMap (gratuito) e as coordenadas da base. Não gasta IA: o filtro compara os nomes na resposta, em código."),
     "clima": ("Clima", "Por que o clima?",
         "Chuva ou calor mudam a escolha. Com chuva, o Voltinha prefere lugares bem perto ou perto do metrô; "
         "no calor, área externa e pratos gelados. O clima entra só como contexto da conversa, sem alarmes."),

@@ -42,7 +42,7 @@ def horarios_vazios(restaurante_id):
     pico = max(e["grupos_na_fila_media"] for e in hist)
     vazios = {}
     for e in hist:
-        if e["grupos_na_fila_media"] <= max(1, pico / 4):
+        if e["grupos_na_fila_media"] <= limite_de_vazio(pico):
             vazios.setdefault(e["hora"], []).append(e)
     saida = [{"hora": f"{h:02d}h", "dias": ", ".join(DIAS[e["dia_semana"] - 1] for e in lista),
               "grupos_medios": round(sum(e["grupos_na_fila_media"] for e in lista) / len(lista), 1)}
@@ -50,13 +50,21 @@ def horarios_vazios(restaurante_id):
     return saida, pico
 
 
-def movimento_por_hora(restaurante_id):
-    """Média de grupos na fila por hora (todos os dias), para o gráfico do painel."""
-    horas = {}
-    for e in CATALOGO["espera_historica"]:
-        if e["restaurante_id"] == restaurante_id:
-            horas.setdefault(f"{e['hora']:02d}h", []).append(e["grupos_na_fila_media"])
-    return {h: round(sum(v) / len(v), 1) for h, v in sorted(horas.items())}
+def limite_de_vazio(pico):
+    """Uma hora é "vazia" num dia quando tem até 1/4 das mesas na fila do pico (o dia e hora mais cheios)."""
+    return max(1, pico / 4)
+
+
+def movimento_por_dia_e_hora(restaurante_id):
+    """Mesas na fila em média em cada dia e hora (o mesmo dado que a tabela de horários vazios usa), para o mapa de calor."""
+    return [{"dia": DIAS[e["dia_semana"] - 1], "ordem_dia": e["dia_semana"], "hora": f"{e['hora']:02d}h",
+             "mesas": e["grupos_na_fila_media"]}
+            for e in CATALOGO["espera_historica"] if e["restaurante_id"] == restaurante_id]
+
+
+def _num(valor):
+    """2.0 -> '2'; 1.5 -> '1,5' (número como se fala no Brasil)."""
+    return f"{valor:g}".replace(".", ",")
 
 
 def _hhmm(minutos):
@@ -73,7 +81,7 @@ def sugerir(banco, restaurante_id):
     if not hist or not pratos(banco, restaurante_id):
         return None
     pico = max(e["grupos_na_fila_media"] for e in hist)
-    vazios = [e for e in hist if e["grupos_na_fila_media"] <= max(1, pico / 4)]
+    vazios = [e for e in hist if e["grupos_na_fila_media"] <= limite_de_vazio(pico)]
     if not vazios:
         return None
     menor = min(vazios, key=lambda e: (e["grupos_na_fila_media"], e["hora"]))
@@ -98,7 +106,7 @@ def sugerir(banco, restaurante_id):
         titulo=f"{prato} de cortesia {'no almoço' if hora < 16 else 'no começo da noite'}"[:60],
         tipo="item_cortesia", valor=0, item_cortesia=prato, dias_semana=dias,
         hora_inicio=_hhmm(inicio), hora_fim=_hhmm(fim), pessoas_min=2, validade_dias=14,
-        justificativa=f"Às {hora}h há em média {media} grupo na fila, contra {pico} no horário de pico.")
+        justificativa=f"Às {hora}h há em média {_num(media)} {'mesa' if media <= 1 else 'mesas'} na fila, contra {_num(pico)} no horário de pico.")
 
 
 def conferir(banco, proposta, restaurante_id):

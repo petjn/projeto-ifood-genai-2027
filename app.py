@@ -11,6 +11,7 @@ import os
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+import altair as alt
 import pandas as pd
 import streamlit as st
 from sqlalchemy import text
@@ -20,6 +21,7 @@ import agente
 import cardapio
 import clima
 import copiloto
+import mapa
 from porques import PORQUES
 from ferramentas import (CATALOGO, DIAS, PASTA as PASTA_DADOS, MAX_PESSOAS, RESTAURANTES, Ferramentas, celular, conectar_banco,
                          banco_conecta, origem_da_localizacao, origem_do_bairro,
@@ -54,14 +56,23 @@ def banco_ok():
 DEMO = [r for r in CATALOGO["restaurantes"] if r["destaque_demo"]]
 COM_TOTEM = DEMO + [r for r in CATALOGO["restaurantes"] if r["tem_totem"] and not r["destaque_demo"]]
 
-# Conta fictícia da demo: quem testa vê na barra lateral o nome e o telefone para usar (ex.: confirmar a reserva no totem).
-CONTA_DEMO = {"nome": "Ariel", "telefone": "(11) 90000-2027"}
+# Contas fictícias da demo: quem testa escolhe uma na barra lateral e vê o nome e o telefone para usar
+# (ex.: confirmar a reserva no totem). Cada conta parte de um bairro, que muda o mapa e as distâncias do Voltinha.
+CONTAS = {
+    "Ariel": {"nome": "Ariel", "telefone": "(11) 90000-2027", "bairro": "Pinheiros"},
+    "Rafa": {"nome": "Rafa", "telefone": "(11) 90000-2028", "bairro": "Vila Mariana"},
+}
+
+
+def trocar_conta():
+    """Ao escolher outra conta, o bairro volta ao bairro dessa conta (a pessoa ainda pode mudar depois)."""
+    st.session_state.w_bairro = CONTAS[st.session_state.w_conta]["bairro"]
 
 BAIRROS = sorted({r["bairro"] for r in CATALOGO["restaurantes"]})
 
 # Escolhas da barra lateral que só aparecem em algumas telas. O Streamlit apaga o valor de um campo que some da tela;
 # guardar de novo no início de cada execução mantém a escolha ao ir ao painel e voltar (e a conversa não recomeça).
-for campo, padrao in {"w_local": False, "w_bairro": "Pinheiros", "w_clima": "Real (Open-Meteo)"}.items():
+for campo, padrao in {"w_conta": "Ariel", "w_local": False, "w_bairro": "Pinheiros", "w_clima": "Real (Open-Meteo)"}.items():
     st.session_state[campo] = st.session_state.get(campo, padrao)
 if "w_totem" in st.session_state:
     st.session_state.w_totem = st.session_state.w_totem
@@ -85,7 +96,10 @@ with st.sidebar:
         modo_clima = st.selectbox("Clima", ["Real (Open-Meteo)", "Simular chuva", "Simular calor", "Simular frio"], key="w_clima")
     if not tela.startswith("📊"):
         with st.container(border=True):
-            st.markdown(f"👤 **Conta da demo: {CONTA_DEMO['nome']}**  \n📞 {CONTA_DEMO['telefone']}")
+            st.selectbox("👤 Conta da demo", list(CONTAS), key="w_conta", on_change=trocar_conta,
+                         help="Trocar de conta começa outra conversa no celular, e o bairro volta ao da conta.")
+            conta = CONTAS[st.session_state.w_conta]
+            st.markdown(f"📞 {conta['telefone']}  \n🏠 Bairro padrão: {conta['bairro']}")
             st.caption("Fictícia. No celular, o Voltinha já usa esse nome e telefone. No totem, digite o telefone para "
                        "confirmar a reserva, ver o Cashback ou guardar cupons.")
     explicar = st.toggle("💡 Mostrar o porquê", help="Para quem avalia: coloca um botão 💡 perto de cada função, "
@@ -128,6 +142,9 @@ def telefone_com_consentimento(chave, rotulo="Telefone (opcional)"):
     if erro:
         st.error(f"Confira o telefone: {erro}.")
         return None  # None = digitou errado (bloqueia o envio); "" = não quis informar
+    if telefone and not ok:  # antes o número sumia calado e a pessoa achava que tinha deixado o telefone
+        st.error("Para guardar o telefone, marque a autorização. Se não quiser deixar, apague o número.")
+        return None
     return telefone if ok else ""
 
 
@@ -173,24 +190,52 @@ def origem_do_celular():
 
 def tela_celular():
     origem, aviso_local = origem_do_celular()
-    f = novo_atendimento(("celular", origem["lat"], origem["lng"], agora.isoformat() if simular else "agora", modo_clima),
+    conta = CONTAS[st.session_state.w_conta]  # outra conta = outra conversa (o prompt já leva o nome e o telefone)
+    f = novo_atendimento(("celular", conta["nome"], origem["lat"], origem["lng"], agora.isoformat() if simular else "agora", modo_clima),
                          lambda: Ferramentas(origem, agora, banco(), clima_simulado_ou_real(origem), canal="celular",
                                              chave_rotas=config("ORS_API_KEY", ""), chave_gemini=config("GEMINI_API_KEY")))
-    f.conta = CONTA_DEMO  # conta aberta no celular: o Voltinha usa nome e telefone sem perguntar (o Confirmar continua)
-    st.title("E aí, tá com fome de quê? Fala comigo!")
+    f.conta = conta  # conta aberta no celular: o Voltinha usa nome e telefone sem perguntar (o Confirmar continua)
+    st.title(f"E aí, {conta['nome']}. Tá com fome de quê? Fala comigo!")  # nome da conta logada
     onde = f"perto de você ({origem['bairro']})" if origem["id"] is None and "localização" in origem["nome"] else f"você está em {bairro}"
     st.caption(f"iFood Comer Fora · {onde} · {agora.strftime('%d/%m %H:%M')} · {clima.descrever(f.clima)}")
     if aviso_local:
         st.caption("📍 " + aviso_local)
-    porques_em_linha("voltinha", "clima", "rota", "comodidades", "beneficios", "fila_remota", "confirmar")
+    porques_em_linha("voltinha", "mapa", "clima", "rota", "comodidades", "beneficios", "fila_remota", "confirmar")
+    mapa_do_celular(f, "celular")
     chave = config("GEMINI_API_KEY")
     if not chave:
         st.error("Falta a chave do Gemini (GEMINI_API_KEY nos Secrets).")
         return
     conversa_com_voltinha(f, "celular", chave,
-        f"Oi, {CONTA_DEMO['nome']}! Sou o **Voltinha** e tô aqui pra te ajudar a escolher aonde ir. Diz pra mim, tá com fome de quê? "
+        f"Oi, {conta['nome']}! Sou o **Voltinha** e tô aqui pra te ajudar a escolher aonde ir. Diz pra mim, tá com fome de quê? "
         "Alguma culinária específica? Desejando algum prato? Te ajudo a saber mais sobre os restaurantes, como chegar lá, "
         "seus cardápios, benefícios e até guardo seu lugar na fila ou reservo, se preferir!")
+
+
+def destaque_do_mapa(prefixo):
+    """Restaurantes citados na resposta mais recente do Voltinha que citou algum (depois do último "Ver todos")."""
+    mensagens = st.session_state.get(f"{prefixo}_mensagens", [])
+    desde = st.session_state.get(f"{prefixo}_mapa_todos", -1)
+    for i in range(len(mensagens) - 1, desde, -1):
+        if mensagens[i].get("citados"):
+            return mensagens[i]["citados"]
+    return []
+
+
+def mapa_do_celular(f, prefixo):
+    """Mapa acima da conversa. Sem filtro: a pessoa e os restaurantes de perto. Quando o Voltinha cita lugares, só eles."""
+    destaque = destaque_do_mapa(prefixo)
+    with st.container(key="mapa_celular"):
+        if destaque:
+            texto, botao = st.columns([3, 1], vertical_alignment="center")
+            n = len(destaque)
+            texto.caption(f"📍 {'O lugar' if n == 1 else f'Os {n} lugares'} que o Voltinha citou. Toque no ícone para ver os detalhes.")
+            if botao.button("Ver todos", icon=":material/map:", width="stretch"):
+                st.session_state[f"{prefixo}_mapa_todos"] = len(st.session_state[f"{prefixo}_mensagens"]) - 1
+                st.rerun()
+        else:
+            st.caption("📍 Você e os restaurantes por perto. Toque num ícone para ver os detalhes (cinza = fechado agora).")
+        mapa.mostrar_mapa(f, destaque, chave=f"{prefixo}_mapa")
 
 
 def conversa_com_voltinha(f, prefixo, chave, saudacao):
@@ -218,7 +263,8 @@ def conversa_com_voltinha(f, prefixo, chave, saudacao):
                 print(f"ERRO DO AGENTE: {erro!r}", flush=True)  # aparece no log do Streamlit (Manage app)
                 resposta, usadas = f"Tive um problema para responder agora. Tente de novo em instantes. ({type(erro).__name__}: {str(erro)[:300]})", []
             digitando.empty()
-        st.session_state[mensagens].append({"papel": "assistant", "texto": resposta, "ferramentas": usadas})
+        st.session_state[mensagens].append({"papel": "assistant", "texto": resposta, "ferramentas": usadas,
+                                            "citados": mapa.citados(resposta)})  # o mapa destaca só esses (sem IA)
         st.rerun()
     if f.pendente:  # o agente pediu para gravar: só grava se a pessoa tocar em Confirmar
         with st.container(border=True):
@@ -249,7 +295,7 @@ DIGITANDO = """<style>
 
 def encerrar_conversa(prefixo):
     """Apaga a conversa (no totem, a próxima pessoa não vê o que a anterior escreveu)."""
-    for chave in (f"{prefixo}_conversa", f"{prefixo}_mensagens", f"{prefixo}_ferramentas"):
+    for chave in (f"{prefixo}_conversa", f"{prefixo}_mensagens", f"{prefixo}_ferramentas", f"{prefixo}_mapa_todos"):
         st.session_state.pop(chave, None)
 
 
@@ -281,7 +327,7 @@ def tela_totem():
     info = f.ver_restaurante()
     if info["aberto_agora"]:
         st.caption(f"Bem-vindo! · {agora.strftime('%d/%m %H:%M')} · "
-                   f"**Espera agora: {info['espera_estimada_min']} min** ({info['grupos_na_fila']} grupos)")
+                   f"**Espera agora: {info['espera_estimada_min']} min** ({info['mesas_na_fila']} {'mesa' if info['mesas_na_fila'] == 1 else 'mesas'} na fila)")
     else:
         st.caption(f"Bem-vindo! · {agora.strftime('%d/%m %H:%M')} · **Fechado agora**")
     porques_em_linha("totem", "sobre", *(["voltinha_totem"] if config("GEMINI_API_KEY") else []))
@@ -438,8 +484,10 @@ def tela_operacao(r):
     e.metric("Fila remota", int((fila.origem == "celular").sum()), help="Entradas na fila feitas pelo celular, antes de sair de casa.")
     b.metric("Reservas", len(reservas))
     c_.metric("Cupons ativados", len(ativacoes), help="Quantas vezes clientes ativaram uma promoção (cupom guardado no telefone).")
-    d.metric("Telefones captados", f"{com_telefone}/{len(do_totem)}",
-             help="Entradas na fila pelo totem em que o cliente deixou o telefone. Telefone = canal para CRM e Giftback.")
+    taxa = f"{com_telefone / len(do_totem):.0%}".replace("%", " %") if len(do_totem) else "sem entradas"
+    d.metric("Telefones captados", f"{com_telefone} de {len(do_totem)}", delta=taxa, delta_color="off", delta_arrow="off",
+             help="Das entradas na fila feitas pelo totem, em quantas o cliente deixou o telefone e autorizou o uso "
+                  "(referência do case: 50%). Telefone = canal para CRM, cupons e Cashback.")
 
     st.subheader("Fila")
     if st.button("Chamar próximo", disabled=aguardando.empty):
@@ -457,11 +505,38 @@ def tela_copiloto(r):
     st.caption("O copiloto lê o histórico de fila, acha os horários vazios e sugere uma promoção para eles. "
                "Nada vai para o totem sem a sua aprovação.")
     porque("copiloto")
-    st.markdown("**Grupos na fila em média, por hora**")
-    st.bar_chart(pd.Series(copiloto.movimento_por_hora(r["id"]), name="grupos"), height=200)
     vazios, pico = copiloto.horarios_vazios(r["id"])
-    st.markdown(f"**Horários vazios** (até 1/4 do pico de {pico} grupos)")
-    st.dataframe(pd.DataFrame(vazios).rename(columns={"grupos_medios": "grupos em média"}), hide_index=True, width="stretch")
+    limite = copiloto.limite_de_vazio(pico)
+    st.markdown("**Mesas na fila em média, por dia e hora**", help=(
+        "Cada quadrado mostra quantas mesas costumam estar esperando na fila naquele dia da semana e naquela hora. "
+        "É a média das semanas do histórico de espera para aquele dia e hora (não a média dos 7 dias juntos). "
+        "Nesta demo o histórico é simulado; num restaurante real, viria das entradas na fila feitas pelo totem e pelo celular. "
+        f"Verde = horário vazio: até {copiloto._num(limite)} mesas na fila (veja a ajuda da tabela abaixo)."))
+    # Mapa de calor com o mesmo critério da tabela: cada quadrado é um dia e uma hora, e verde = vazio (entra na tabela).
+    # (Antes era um gráfico de barras com a média de todos os dias, que não batia com a tabela, feita dia a dia.)
+    calor = pd.DataFrame(copiloto.movimento_por_dia_e_hora(r["id"]))
+    if not calor.empty:
+        calor["situacao"] = calor.mesas.map(lambda m: "vazio" if m <= limite else "movimentado")
+        dias = calor.sort_values("ordem_dia").dia.unique().tolist()
+        base = alt.Chart(calor).encode(x=alt.X("hora:O", title=None, axis=alt.Axis(labelAngle=0)),
+                                       y=alt.Y("dia:O", title=None, sort=dias))
+        quadros = base.mark_rect(cornerRadius=3).encode(
+            color=alt.Color("situacao:N", title=None, legend=alt.Legend(orient="bottom"),
+                            scale=alt.Scale(domain=["vazio", "movimentado"], range=["#2e7d32", "#f2b8b5"])),
+            tooltip=[alt.Tooltip("dia:N", title="Dia"), alt.Tooltip("hora:O", title="Hora"),
+                     alt.Tooltip("mesas:Q", title="Mesas na fila")])
+        numeros = base.mark_text(fontSize=12).encode(
+            text="mesas:Q", color=alt.condition(alt.datum.situacao == "vazio", alt.value("white"), alt.value("#3c1d1b")))
+        st.altair_chart((quadros + numeros).properties(height=230), width="stretch")
+    st.markdown(f"**Horários vazios** (até {copiloto._num(limite)} mesas na fila, os quadrados verdes)", help=(
+        f"O pico é o dia e hora mais cheios do histórico: {pico} mesas na fila. Um horário entra nesta tabela nos dias em que "
+        f"tem até 1/4 disso ({copiloto._num(limite)} mesas). A coluna \"dias\" diz em quais dias da semana isso acontece, e a "
+        "última coluna é a média desses dias. São os horários em que uma promoção ajuda a trazer clientes, e é deles "
+        "que o Copiloto tira a sugestão abaixo. A conta é feita por regra, sem IA."))
+    tabela = pd.DataFrame(vazios)
+    if not tabela.empty:
+        tabela["grupos_medios"] = tabela.grupos_medios.map(copiloto._num)  # 1,5 com vírgula
+    st.dataframe(tabela.rename(columns={"grupos_medios": "mesas na fila em média"}), hide_index=True, width="stretch")
 
     proposta = copiloto.sugerir(banco(), r["id"])
     if proposta:
@@ -510,11 +585,11 @@ def tela_copiloto(r):
 
 
 # Versões do cardápio da Varanda Rio Vermelho para ver a troca acontecer no totem (imagens fictícias em dados/).
-EXEMPLOS_DE_CARDAPIO = {
-    "1. Cardápio atual (1 página)": ["cardapio_exemplo.jpg"],
-    "2. Preços novos (mesmos pratos, 1 página)": ["cardapio_varanda_precos.jpg"],
-    "3. Cardápio de verão (pratos novos e removidos, 1 página)": ["cardapio_varanda_verao.jpg"],
-    "4. Cardápio completo (2 páginas)": ["cardapio_varanda_completo_1.jpg", "cardapio_varanda_completo_2.jpg"],
+EXEMPLOS_DE_CARDAPIO = {  # 4 cardápios diferentes da mesma casa; o original volta pelo botão "Voltar ao cardápio original"
+    "Almoço executivo (1 página)": ["cardapio_varanda_almoco.jpg"],
+    "Verão (1 página)": ["cardapio_varanda_verao.jpg"],
+    "Frutos do mar (1 página)": ["cardapio_varanda_mar.jpg"],
+    "Fim de semana (2 páginas)": ["cardapio_varanda_fds_1.jpg", "cardapio_varanda_fds_2.jpg"],
 }
 
 

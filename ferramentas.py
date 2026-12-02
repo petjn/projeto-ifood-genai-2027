@@ -187,7 +187,7 @@ def numero_de_pessoas(pessoas, permitir_zero=False):
         return 0, f"número de pessoas deve ser de 1 a {MAX_PESSOAS}"
     if (permitir_zero and n == 0) or 1 <= n <= MAX_PESSOAS:
         return n, None
-    return 0, f"número de pessoas deve ser de 1 a {MAX_PESSOAS} (padrão do Comer Fora); grupos maiores, falar com o restaurante"
+    return 0, f"número de pessoas deve ser de 1 a {MAX_PESSOAS} (padrão do Comer Fora); para mais pessoas, falar com o restaurante"
 
 
 # Palavras que dizem quantas pessoas são. Na conversa com o Voltinha, fila e reserva só seguem se a pessoa falou a quantidade:
@@ -407,7 +407,7 @@ class Ferramentas:
         if r["id"] in CASHBACK:
             info["cashback_percentual"] = CASHBACK[r["id"]]["percentual"]
         if aberto:
-            info["grupos_na_fila"], info["espera_estimada_min"] = self._fila_agora(r)
+            info["mesas_na_fila"], info["espera_estimada_min"] = self._fila_agora(r)
         else:
             info["abre"] = self._proxima_abertura(r)  # fechado agora: quando abre
         return info

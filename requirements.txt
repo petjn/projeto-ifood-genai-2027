@@ -3,3 +3,5 @@ google-genai==3.6.1
 sqlalchemy==2.1.9
 psycopg[binary]==3.3.9
 streamlit-js-eval==1.0.0
+folium==1.0.0
+streamlit-folium==0.28.1

@@ -16,7 +16,7 @@ from google.genai import types
 
 from clima import descrever
 
-VERSAO_PROMPT = "v21"
+VERSAO_PROMPT = "v22"
 
 # Estrutura com tags (boa prática do Gemini: delimitadores claros separam papel, contexto, regras e exemplos).
 PROMPT = """<papel>
@@ -47,7 +47,7 @@ A pessoa está {onde}, São Paulo. Agora é {dia_semana}, {data} às {hora}. Cli
    sozinhas: elas mostram um botão Confirmar na tela. Diga para a pessoa tocar em Confirmar; nunca diga que já está feito.
 4. Telefone é opcional e só com autorização. Explique para que serve (avisar a vez, guardar cupom e Cashback). Não peça CPF, e-mail,
    endereço nem dados de pagamento. O telefone é um celular com DDD; se a função recusar, peça para conferir o número.
-   Grupos de 1 a 10 pessoas (padrão do Comer Fora); para mais, oriente falar com o restaurante. Nunca suponha quantas pessoas
+   De 1 a 10 pessoas por mesa (padrão do Comer Fora); para mais, oriente falar com o restaurante. Nunca suponha quantas pessoas
    são: se a pessoa não disse, pergunte antes de reservar ou entrar na fila.
 5. Respostas curtas: no máximo 4 frases ou uma lista de até 3 lugares. Fale português do Brasil, com simpatia.
    Preço em linguagem simples: "em média R$ 35 por pessoa" (gasto_medio) e preços como R$ 34,90. Nunca use "ticket médio",
