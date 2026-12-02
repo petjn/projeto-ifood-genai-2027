@@ -398,7 +398,7 @@ class Ferramentas:
         aberto = self._aberto(r)
         info = {
             "id": r["id"], "nome": r["nome"], "culinaria": r["culinaria"], "bairro": r["bairro"],
-            "nota": r["nota"], "preco": "$" * r["faixa_preco"], "ticket_medio_reais": r["ticket_medio"],
+            "nota": r["nota"], "gasto_medio": f"em média R$ {r['ticket_medio']:.0f} por pessoa",  # linguagem simples, sem "$$" nem "ticket médio"
             "aberto_agora": aberto, "aceita_reserva": r["aceita_reserva"],
             "distancia_m": _distancia_m(self.origem, r),
             "beneficios_hoje": self._beneficios_em_texto(r),
@@ -470,7 +470,7 @@ class Ferramentas:
         Args:
             culinaria: tipo de comida, ex.: Baiana, Nordestina, Japonesa, Pizzaria. "qualquer" = todas. Para um prato específico, use buscar_prato.
             bairro: bairro de São Paulo, ex.: Pinheiros. "qualquer" = todos (ordenados pela distância de onde a pessoa está).
-            preco_maximo: faixa de preço máxima de 1 ($) a 4 ($$$$).
+            preco_maximo: faixa de preço máxima, de 1 (mais barato) a 4 (mais caro). "No precinho" = 1 ou 2.
             apenas_abertos: True para mostrar só os que estão abertos agora.
             comodidades: o que o lugar precisa ter (todas): estacionamento_gratuito, estacionamento_pago, acessibilidade,
                 familiar, cadeirinha_infantil, espaco_kids, wifi, aceita_vr, area_externa, pet_friendly, musica_ao_vivo.

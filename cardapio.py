@@ -18,12 +18,13 @@ import agente
 import semantica
 from google.genai import types
 
-VERSAO_PROMPT_CARDAPIO = "v4"
+VERSAO_PROMPT_CARDAPIO = "v5"
 CATEGORIAS = ["entrada", "principal", "sobremesa", "bebida", "outro"]
 
 # A foto vai antes e a instrução depois (boa prática do Gemini: contexto primeiro, pedido no fim), com tags separando as partes.
 PROMPT_CARDAPIO = """<tarefa>
-A imagem acima é a foto de um cardápio de restaurante. Liste TODOS os pratos e bebidas que aparecem.
+As imagens acima são fotos de um cardápio de restaurante (pode ter várias páginas). Liste TODOS os pratos e bebidas
+que aparecem em todas elas, uma vez só cada um.
 </tarefa>
 
 <regras>
@@ -54,11 +55,13 @@ class Prato(BaseModel):
     tags: list[Literal["vegetariano", "vegano", "sem_gluten", "sem_lactose", "picante", "leve"]]
 
 
-def ler_foto(chave_api, modelo, imagem, tipo_imagem):
-    """Um pedido ao Gemini com a foto. Devolve uma lista de dicionários."""
+def ler_foto(chave_api, modelo, imagens):
+    """Um pedido ao Gemini com todas as fotos (cardápio de várias páginas). imagens = [(bytes, tipo), ...].
+    Devolve uma lista de dicionários."""
+    fotos = [types.Part.from_bytes(data=dados, mime_type=tipo) for dados, tipo in imagens]
     resposta = agente.cliente_gemini(chave_api).models.generate_content(
         model=modelo,
-        contents=[types.Part.from_bytes(data=imagem, mime_type=tipo_imagem), PROMPT_CARDAPIO],
+        contents=fotos + [PROMPT_CARDAPIO],
         config=types.GenerateContentConfig(response_mime_type="application/json", response_schema=list[Prato],  # sem temperature: padrão recomendado para Gemini 3.x
             http_options=types.HttpOptions(timeout=90_000)))  # foto leva até ~30 s; o padrão do cliente (30 s) cortava
     return [p.model_dump() for p in resposta.parsed or []]
@@ -110,6 +113,19 @@ def _inteiro_ou_nada(valor):
         return int(valor) if valor not in (None, "") and float(valor) > 0 else None
     except (TypeError, ValueError):
         return None
+
+
+def tem_importado(banco, restaurante_id):
+    """Quantos pratos do cardápio importado por foto o restaurante tem no banco (0 = usa o original)."""
+    with banco.connect() as c:
+        return c.execute(text("select count(*) from pratos where id like 'fp%' and restaurante_id = :r"),
+                         {"r": restaurante_id}).scalar() or 0
+
+
+def restaurar(banco, restaurante_id):
+    """Apaga o cardápio importado por foto: o restaurante volta ao cardápio original do catálogo."""
+    with banco.begin() as c:
+        c.execute(text("delete from pratos where id like 'fp%' and restaurante_id = :r"), {"r": restaurante_id})
 
 
 def salvar(banco, restaurante_id, pratos, chave_api=None):

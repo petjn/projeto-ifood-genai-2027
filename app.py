@@ -91,6 +91,8 @@ with st.sidebar:
     explicar = st.toggle("💡 Mostrar o porquê", help="Para quem avalia: coloca um botão 💡 perto de cada função, "
                          "explicando por que ela existe e qual dor do Comer Fora resolve.")
     st.caption("Dados 100% fictícios, criados para o case. Nenhum dado real do iFood ou de pessoas.")
+    st.divider()
+    st.caption("Feito por **Petkovic Januário**  \n[petkovic_jn@outlook.com](mailto:petkovic_jn@outlook.com)")
 
 
 # ----------------------------------------------------------------- comum
@@ -507,26 +509,40 @@ def tela_copiloto(r):
             st.rerun()
 
 
+# Cardápios de exemplo para testar a leitura por foto (imagens fictícias em dados/; um deles tem 2 páginas).
+EXEMPLOS_DE_CARDAPIO = {
+    "Varanda Rio Vermelho · baiana · 1 página": ["cardapio_exemplo.jpg"],
+    "Padoca Fermento Bom · padaria · 1 página": ["cardapio_padoca.jpg"],
+    "Cozinha Cariri · nordestina · 2 páginas": ["cardapio_cariri_1.jpg", "cardapio_cariri_2.jpg"],
+    "Tapiocaria Aroeira · tapiocas, com kcal · 1 página": ["cardapio_aroeira.jpg"],
+}
+
+
 def tela_cardapio(r):
     st.caption("Fotografe o cardápio de papel: a IA lê pratos, preços e categorias, você confere e salva. "
                "O cardápio salvo substitui o atual no totem.")
     porque("cardapio_foto")
     chave = config("GEMINI_API_KEY")
-    foto = st.file_uploader("Foto do cardápio", type=["jpg", "jpeg", "png"])
-    usar_exemplo = st.checkbox("Usar o cardápio de exemplo (Varanda Rio Vermelho)")
-    if usar_exemplo:
-        imagem, tipo = (PASTA_DADOS / "cardapio_exemplo.jpg").read_bytes(), "image/jpeg"
-    elif foto:
-        imagem, tipo = foto.getvalue(), foto.type
+    fotos = st.file_uploader("Fotos do cardápio (pode mandar várias páginas)", type=["jpg", "jpeg", "png"],
+                             accept_multiple_files=True)
+    exemplo = st.selectbox("Ou use um cardápio de exemplo (fictício)", ["Nenhum"] + list(EXEMPLOS_DE_CARDAPIO))
+    if exemplo != "Nenhum":
+        imagens = [((PASTA_DADOS / arquivo).read_bytes(), "image/jpeg") for arquivo in EXEMPLOS_DE_CARDAPIO[exemplo]]
     else:
-        imagem = None
-    if imagem:
-        st.image(imagem, width=260)
+        imagens = [(foto.getvalue(), foto.type) for foto in fotos or []][:6]  # até 6 páginas num pedido só
+        if fotos and len(fotos) > 6:
+            st.caption("Usei as 6 primeiras fotos.")
+    if imagens:
+        st.image([dados for dados, _ in imagens], width=200)
+        with st.expander("🔍 Ampliar as fotos para conferir"):  # cada página em tamanho grande; o ⤢ da foto abre em tela cheia
+            for numero, (dados, _) in enumerate(imagens, 1):
+                st.image(dados, caption=f"Página {numero} de {len(imagens)}", width="stretch")
+    imagem = bool(imagens)
     chave_lidos = f"cardapio_{r['id']}"
     if st.button("✨ Ler cardápio com IA", disabled=not (imagem and chave), type="primary"):
         with st.spinner("Lendo a foto..."):
             try:
-                st.session_state[chave_lidos] = cardapio.ler_foto(chave, config("GEMINI_MODEL", "gemini-3.5-flash-lite"), imagem, tipo)
+                st.session_state[chave_lidos] = cardapio.ler_foto(chave, config("GEMINI_MODEL", "gemini-3.5-flash-lite"), imagens)
             except Exception as erro:
                 st.error(f"Não consegui ler agora. Tente de novo em 1 minuto. ({type(erro).__name__})")
     if not chave:
@@ -549,6 +565,15 @@ def tela_cardapio(r):
             cardapio.salvar(banco(), r["id"], pratos, chave)
             del st.session_state[chave_lidos]
             st.toast("Cardápio salvo. O totem já mostra os pratos novos.")
+            st.rerun()
+
+    importados = cardapio.tem_importado(banco(), r["id"])
+    if importados:  # o cardápio salvo fica no banco (vale para todos); este botão desfaz
+        st.divider()
+        st.caption(f"O totem de {r['nome']} está usando o cardápio importado por foto ({importados} pratos).")
+        if st.button("↩️ Voltar ao cardápio original"):
+            cardapio.restaurar(banco(), r["id"])
+            st.toast("Pronto: o totem voltou ao cardápio original.")
             st.rerun()
 
 
