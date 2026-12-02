@@ -56,14 +56,21 @@ COM_TOTEM = DEMO + [r for r in CATALOGO["restaurantes"] if r["tem_totem"] and no
 
 BAIRROS = sorted({r["bairro"] for r in CATALOGO["restaurantes"]})
 
+# Escolhas da barra lateral que só aparecem em algumas telas. O Streamlit apaga o valor de um campo que some da tela;
+# guardar de novo no início de cada execução mantém a escolha ao ir ao painel e voltar (e a conversa não recomeça).
+for campo, padrao in {"w_local": False, "w_bairro": "Pinheiros", "w_clima": "Real (Open-Meteo)"}.items():
+    st.session_state[campo] = st.session_state.get(campo, padrao)
+if "w_totem" in st.session_state:
+    st.session_state.w_totem = st.session_state.w_totem
+
 with st.sidebar:
     tela = st.radio("Tela", ["📱 Celular (antes de sair)", "🏪 Totem (na chegada)", "📊 Painel do restaurante"])
     if tela.startswith("📱"):
-        usar_local = st.toggle("📍 Usar minha localização", help="O navegador pede permissão. A localização vale só para "
+        usar_local = st.toggle("📍 Usar minha localização", key="w_local", help="O navegador pede permissão. A localização vale só para "
                                "esta conversa e não é gravada no banco. Sem permissão, usa o bairro abaixo.")
-        bairro = st.selectbox("Se não, você está em" if usar_local else "Você está em", BAIRROS, index=BAIRROS.index("Pinheiros"))
+        bairro = st.selectbox("Se não, você está em" if usar_local else "Você está em", BAIRROS, key="w_bairro")
     else:
-        totem_id = st.selectbox("Restaurante", [r["id"] for r in COM_TOTEM],
+        totem_id = st.selectbox("Restaurante", [r["id"] for r in COM_TOTEM], key="w_totem",
                                 format_func=lambda i: f"{RESTAURANTES[i]['nome']} · {RESTAURANTES[i]['culinaria']}")
     simular = st.toggle("Simular data e hora", help="Útil para demonstrar fora do horário de funcionamento.")
     agora = datetime.now(FUSO).replace(second=0, microsecond=0)
@@ -72,7 +79,7 @@ with st.sidebar:
         hora = st.time_input("Hora", agora.replace(hour=20, minute=0).time())
         agora = datetime.combine(data, hora, tzinfo=FUSO)
     if not tela.startswith("📊"):  # o clima vai para o Voltinha (celular e totem), nunca como aviso na tela
-        modo_clima = st.selectbox("Clima", ["Real (Open-Meteo)", "Simular chuva", "Simular calor", "Simular frio"])
+        modo_clima = st.selectbox("Clima", ["Real (Open-Meteo)", "Simular chuva", "Simular calor", "Simular frio"], key="w_clima")
     explicar = st.toggle("💡 Mostrar o porquê", help="Para quem avalia: coloca um botão 💡 perto de cada função, "
                          "explicando por que ela existe e qual dor do Comer Fora resolve.")
     st.caption("Dados 100% fictícios, criados para o case. Nenhum dado real do iFood ou de pessoas.")
@@ -115,14 +122,16 @@ def telefone_com_consentimento(chave, rotulo="Telefone (opcional)"):
 
 
 def novo_atendimento(chave, criar):
-    """Recria o atendimento quando muda o contexto (tela, lugar, horário ou clima)."""
-    if st.session_state.get("contexto") != chave:
-        st.session_state.contexto = chave
-        st.session_state.ferramentas = criar()
-        st.session_state.modo = "inicio"
-        encerrar_conversa("celular")
-        encerrar_conversa("totem")
-    return st.session_state.ferramentas
+    """Recria o atendimento de UMA tela quando muda o contexto dela (lugar, horário ou clima). Cada tela guarda o seu:
+    ir ao painel conferir uma reserva e voltar ao celular não apaga a conversa do celular."""
+    qual = chave[0]  # "celular" ou "totem"
+    if st.session_state.get(f"contexto_{qual}") != chave:
+        st.session_state[f"contexto_{qual}"] = chave
+        st.session_state[f"atendimento_{qual}"] = criar()
+        if qual == "totem":
+            st.session_state.modo = "inicio"
+        encerrar_conversa(qual)
+    return st.session_state[f"atendimento_{qual}"]
 
 
 # ----------------------------------------------------------------- celular: antes de sair (único lugar com o agente)
@@ -226,10 +235,12 @@ def resultado_em_texto(res):
     if not res.get("ok"):
         return "Não deu certo: " + str(res.get("erro") or res.get("motivo"))
     if "senha" in res:
-        return f"Pronto! Você está na fila de {res['restaurante']}: senha {res['senha']}, posição {res['posicao']}, espera de uns {res['espera_estimada_min']} min."
+        return (f"Pronto, você está na fila de {res['restaurante']}! **Anota aí! Sua senha é {res['senha']}.** "
+                f"Posição {res['posicao']}, espera de uns {res['espera_estimada_min']} min.")
     if "codigo" in res:
-        return f"Reserva {res['codigo']} confirmada em {res['restaurante']}, {res['data']} às {res['hora']}, {res['pessoas']} pessoas."
-    return f"Cupom {res['cupom']} guardado no seu telefone ({res['titulo']}). " + " ".join(res.get("condicoes", []))
+        return (f"Reserva confirmada em {res['restaurante']}, {res['data']} às {res['hora']}, {res['pessoas']} pessoas. "
+                f"**Anota aí! Seu código de reserva é {res['codigo']}.**")
+    return f"Cupom guardado no seu telefone ({res['titulo']}). **Anota aí! Seu cupom é {res['cupom']}.** " + " ".join(res.get("condicoes", []))
 
 
 # ----------------------------------------------------------------- totem: na chegada (botões, sem IA)
@@ -301,11 +312,15 @@ def tela_totem():
     elif modo == "fila":
         with st.form("fila"):
             nome = st.text_input("Nome para chamar")
-            pessoas = st.number_input("Quantas pessoas?", 1, MAX_PESSOAS, 2, help="Até 10 pessoas, o padrão do Comer Fora.")
+            pessoas = st.number_input("Quantas pessoas?", 1, MAX_PESSOAS, value=None, placeholder="Digite de 1 a 10",
+                                      help="Até 10 pessoas, o padrão do Comer Fora.")  # sem valor pronto: a pessoa informa
             telefone = telefone_com_consentimento("fila", "Telefone: avisamos quando a mesa estiver pronta (opcional)")
-            if st.form_submit_button("Entrar na fila", type="primary") and telefone is not None:
+            enviar = st.form_submit_button("Entrar na fila", type="primary")
+            if enviar and not pessoas:
+                st.error("Diga quantas pessoas são.")
+            elif enviar and telefone is not None:
                 res = f.entrar_na_fila(nome or "Cliente", pessoas, telefone)
-                mostrar(res, "Pronto! Senha {senha}, posição {posicao}, espera de uns {espera_estimada_min} min.")
+                mostrar(res, "Pronto! **Anota aí! Sua senha é {senha}.** Posição {posicao}, espera de uns {espera_estimada_min} min.")
                 if res.get("ok") and not telefone:
                     st.info("Sem telefone, fique de olho no painel da entrada. Com telefone, avisamos você e guardamos seu Cashback.")
                 for p in res.get("promocoes_exclusivas_do_totem", []):
@@ -326,7 +341,7 @@ def tela_totem():
                 st.caption("; ".join(p["regras"]))
                 if st.button("Ativar no meu telefone", key=p["codigo"], disabled=not telefone):
                     res = f.ativar_promocao(p["codigo"], telefone)
-                    mostrar(res, "Cupom {cupom} guardado no seu telefone.")
+                    mostrar(res, "Cupom guardado no seu telefone. **Anota aí! Seu cupom é {cupom}.**")
                     for condicao in res.get("condicoes", []):
                         st.info(condicao)
 

@@ -13,6 +13,7 @@ import json
 import math
 import os
 import unicodedata
+import re
 import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -187,6 +188,22 @@ def numero_de_pessoas(pessoas, permitir_zero=False):
     if (permitir_zero and n == 0) or 1 <= n <= MAX_PESSOAS:
         return n, None
     return 0, f"número de pessoas deve ser de 1 a {MAX_PESSOAS} (padrão do Comer Fora); grupos maiores, falar com o restaurante"
+
+
+# Palavras que dizem quantas pessoas são. Na conversa com o Voltinha, fila e reserva só seguem se a pessoa falou a quantidade:
+# o modelo não pode supor "2" (pedido do Petkovic). Na dúvida, o agente pergunta; nunca grava número inventado.
+_N = r"(?:[1-9]|10|um|uma|dois|duas|tr[eê]s|quatro|cinco|seis|sete|oito|nove|dez)"
+QUANTIDADES = [  # "às 8" ou "uma mesa" não contam: precisa estar claro que é gente
+    rf"\b{_N}\s*(?:pessoas?|adultos?|lugares|de n[oó]s)\b",
+    rf"\b(?:para|pra|somos|seremos)\s+(?:n[oó]s\s+)?{_N}\b(?!\s*(?:h\b|hs?\b|:|horas?))",
+    r"\b(?:casal|sozinh[oa]|s[oó] eu|eu e)\b",
+    rf"^\s*{_N}\s*[.!]?\s*$",
+]
+
+
+def pessoas_foram_ditas(falas):
+    """True se alguma fala da pessoa diz quantas pessoas são ("4 pessoas", "para duas", "somos 3", "casal", "eu e minha mãe")."""
+    return any(re.search(padrao, f.lower()) for f in falas for padrao in QUANTIDADES)
 
 
 def _distancia_m(a, b):
@@ -682,6 +699,8 @@ class Ferramentas:
         telefone, erro_tel = celular(telefone)
         if erro or erro_tel:
             return {"erro": erro or erro_tel}
+        if getattr(self, "falas", None) is not None and not pessoas_foram_ditas(self.falas):
+            return {"erro": "a pessoa ainda não disse quantas pessoas são: pergunte antes, não suponha"}
         if not self._aberto(r):
             return {"erro": f"{r['nome']} está fechado agora"}
         grupos, espera = self._fila_agora(r)
@@ -725,6 +744,8 @@ class Ferramentas:
         telefone, erro_tel = celular(telefone)
         if erro or erro_tel:
             return {"erro": erro or erro_tel}
+        if getattr(self, "falas", None) is not None and not pessoas_foram_ditas(self.falas):
+            return {"erro": "a pessoa ainda não disse quantas pessoas são: pergunte antes, não suponha"}
 
         def mesas(p):  # de 7 a 10 pessoas: junta uma mesa de 6 com uma de 4
             return [2] if p <= 2 else [4] if p <= 4 else [6] if p <= 6 else [6, 4]
