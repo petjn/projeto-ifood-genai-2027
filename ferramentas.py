@@ -222,6 +222,21 @@ def pessoas_foram_ditas(falas):
     return any(re.search(padrao, f.lower()) for f in falas for padrao in QUANTIDADES)
 
 
+_HORA = r"(?:[01]?\d|2[0-3]|uma|duas|tr[eê]s|quatro|cinco|seis|sete|oito|nove|dez|onze|doze)"
+HORARIOS = [  # "almoço", "jantar" ou "mais tarde" não contam: precisa ter a hora
+    r"\b(?:[01]?\d|2[0-3])\s*(?::|h)\s*[0-5]\d\b",                      # 20:00, 19h30
+    r"\b(?:[01]?\d|2[0-3])\s*(?:h|hs|horas?)\b",                          # 20h, 8 horas
+    rf"\b(?:[àa]s|pras|pelas?|umas|l[aá] pelas?)\s+{_HORA}\b(?!\s*(?:pessoas?|adultos?|lugares|mesas?|de n[oó]s))",  # às 8
+    rf"\b{_HORA}\s+(?:e meia\s+)?da\s+(?:manh[aã]|tarde|noite)\b",       # 8 da noite
+    r"\bmei[oa][- ](?:dia|noite)\b",
+]
+
+
+def horario_foi_dito(falas):
+    """True se alguma fala da pessoa diz a hora ("às 20h", "19:30", "lá pelas oito", "8 da noite", "meio-dia")."""
+    return any(re.search(padrao, f.lower()) for f in falas for padrao in HORARIOS)
+
+
 def _distancia_m(a, b):
     """Distância em linha reta (metros) entre dois restaurantes."""
     lat1, lng1, lat2, lng2 = map(math.radians, [a["lat"], a["lng"], b["lat"], b["lng"]])
@@ -792,8 +807,14 @@ class Ferramentas:
         telefone, erro_tel = celular(telefone)
         if erro or erro_tel:
             return {"erro": erro or erro_tel}
-        if getattr(self, "falas", None) is not None and not pessoas_foram_ditas(self.falas):
+        falas = getattr(self, "falas", None)
+        if falas is not None and not pessoas_foram_ditas(falas):
             return {"erro": "a pessoa ainda não disse quantas pessoas são: pergunte antes, não suponha"}
+        # A hora também é da pessoa: ou ela disse, ou escolheu entre horários livres que você ofereceu antes da última fala dela.
+        oferecidos, oferecidos_em = getattr(self, "horarios_oferecidos", ([], 0))
+        escolheu_oferecido = hora in oferecidos and falas is not None and len(falas) > oferecidos_em
+        if falas is not None and not horario_foi_dito(falas) and not escolheu_oferecido:
+            return {"erro": "a pessoa ainda não disse o horário: pergunte que horas ela quer, não escolha por ela"}
 
         def mesas(p):  # de 7 a 10 pessoas: junta uma mesa de 6 com uma de 4
             return [2] if p <= 2 else [4] if p <= 4 else [6] if p <= 6 else [6, 4]
@@ -809,6 +830,7 @@ class Ferramentas:
         slot = next((s for s in slots if s["hora"] == hora), None)
         if not slot or livres(slot) <= 0:
             alternativas = [s["hora"] for s in slots if livres(s) > 0]
+            self.horarios_oferecidos = (alternativas[:8], len(getattr(self, "falas", None) or []))
             return {"ok": False, "motivo": "sem mesa nesse horário" if slot else "horário fora da agenda de reservas",
                     "horarios_livres_neste_dia": alternativas[:8]}
         if self.pede_confirmacao:
