@@ -9,11 +9,13 @@ O loop é nosso porque o automático da biblioteca não aceita Literal ao rodar 
 """
 
 import inspect
+import uuid
 from functools import lru_cache
 
 from google import genai
 from google.genai import types
 
+import observabilidade as obs
 from clima import descrever
 
 VERSAO_PROMPT = "v25"
@@ -238,6 +240,8 @@ def declarar(chave_api, funcao):
 
 
 def criar_conversa(chave_api, modelo, ferramentas):
+    ferramentas.modelo = modelo  # para os metadados do trace
+    ferramentas.id_conversa = str(uuid.uuid4())  # agrupa os turnos desta conversa no LangSmith (aba Threads)
     return cliente_gemini(chave_api).chats.create(
         model=modelo,
         config=types.GenerateContentConfig(
@@ -267,34 +271,68 @@ def vazou_instrucoes(texto):
 
 
 def perguntar(conversa, mensagem, ferramentas):
-    """Manda a mensagem, roda as funções que o modelo pedir e devolve (texto da resposta, nomes das funções usadas)."""
+    """Manda a mensagem, roda as funções que o modelo pedir e devolve (texto da resposta, nomes das funções usadas).
+    Com o LangSmith ligado, cada chamada vira um trace (ver observabilidade.py); desligado, nada muda."""
+    tela = getattr(ferramentas, "canal", "celular")
+    conta = getattr(ferramentas, "conta", None)
+    metadados = {"tela": tela, "versao_prompt": VERSAO_PROMPT, "modelo": getattr(ferramentas, "modelo", None),
+                 "conta_demo": conta["nome"] if conta and tela == "celular" else None,
+                 "restaurante_totem": ferramentas.origem.get("nome") if tela == "totem" else None,
+                 "thread_id": getattr(ferramentas, "id_conversa", None)}  # thread_id: o LangSmith junta a conversa
+    with obs.turno(f"Voltinha ({tela})", {"mensagem": mensagem}, metadados, tags=[tela, VERSAO_PROMPT]) as run:
+        texto, usadas, bloqueio = _perguntar(conversa, mensagem, ferramentas)
+        run.fim({"resposta": texto, "funcoes_usadas": usadas},
+                metadados={"bloqueio": bloqueio, "n_funcoes": len(usadas)} if bloqueio else {"n_funcoes": len(usadas)})
+    obs.enviar_agora()
+    return texto, usadas
+
+
+def _enviar(conversa, conteudo, rodada, ferramentas):
+    """Uma ida ao Gemini, registrada como etapa "llm" (entrada, saída, tokens e latência)."""
+    if isinstance(conteudo, str):
+        entrada = {"mensagem": conteudo}
+    else:  # resultados das funções voltando para o modelo
+        entrada = {"resultados_das_funcoes": [{"nome": p.function_response.name, "resposta": p.function_response.response}
+                                              for p in conteudo if p.function_response]}
+    modelo = getattr(ferramentas, "modelo", None)
+    with obs.etapa("gemini", "llm", entrada, {"rodada": rodada, "ls_provider": "google_genai", "ls_model_name": modelo}) as run:
+        resposta = conversa.send_message(conteudo)
+        run.fim(obs.resumo_gemini(resposta))
+    return resposta
+
+
+def _perguntar(conversa, mensagem, ferramentas):
     permitidas = {funcao.__name__: funcao for funcao in ferramentas.lista()}
     usadas = []
     mensagem = (mensagem or "").strip()
     if len(mensagem) > LIMITE_CARACTERES:
-        return f"Sua mensagem ficou longa demais. Pode resumir em até {LIMITE_CARACTERES} caracteres?", []
+        return f"Sua mensagem ficou longa demais. Pode resumir em até {LIMITE_CARACTERES} caracteres?", [], "mensagem_longa"
     ferramentas.perguntas = getattr(ferramentas, "perguntas", 0) + 1
     ferramentas.falas = (getattr(ferramentas, "falas", None) or []) + [mensagem]  # a fila e a reserva conferem se a quantidade foi dita
     if ferramentas.perguntas > LIMITE_PERGUNTAS or getattr(ferramentas, "funcoes", 0) >= LIMITE_FUNCOES:
-        return "Esta conversa chegou ao limite. Recarregue a página para começar outra.", []
-    resposta = conversa.send_message(mensagem)
-    for _ in range(5):
+        return "Esta conversa chegou ao limite. Recarregue a página para começar outra.", [], "limite_da_conversa"
+    resposta = _enviar(conversa, mensagem, 1, ferramentas)
+    for rodada in range(5):
         if not resposta.function_calls:
             break
         partes = []
         for chamada in resposta.function_calls:
             usadas.append(chamada.name)
             ferramentas.funcoes = getattr(ferramentas, "funcoes", 0) + 1
-            try:
-                resultado = permitidas[chamada.name](**(chamada.args or {}))
-            except Exception as erro:  # função inexistente ou argumento errado: o modelo recebe o erro e tenta de novo
-                print(f"ERRO NA FUNÇÃO {chamada.name}({dict(chamada.args or {})}): {erro!r}", flush=True)  # log do Streamlit
-                resultado = {"erro": f"{type(erro).__name__}: {erro}"}
+            argumentos = dict(chamada.args or {})
+            with obs.etapa(chamada.name, "tool", argumentos, {"rodada": rodada + 1}) as run:
+                try:
+                    resultado = permitidas[chamada.name](**argumentos)
+                    run.fim({"resultado": resultado})
+                except Exception as erro:  # função inexistente ou argumento errado: o modelo recebe o erro e tenta de novo
+                    print(f"ERRO NA FUNÇÃO {chamada.name}({obs.mascarar(argumentos)}): {erro!r}", flush=True)  # log do Streamlit
+                    resultado = {"erro": f"{type(erro).__name__}: {erro}"}
+                    run.fim({"resultado": resultado}, erro=f"{type(erro).__name__}: {erro}")
             # o Gemini 3 manda um id em cada chamada; a resposta devolve o mesmo id e o mesmo nome (boa prática do Gemini)
             partes.append(types.Part(function_response=types.FunctionResponse(
                 id=chamada.id, name=chamada.name, response={"resultado": resultado})))
-        resposta = conversa.send_message(partes)
+        resposta = _enviar(conversa, partes, rodada + 2, ferramentas)
     texto = resposta.text or "Desculpe, não consegui responder. Pode repetir?"
     if vazou_instrucoes(texto):  # trava no código: mesmo que o modelo seja convencido, o prompt não sai na tela
-        return RECUSA, usadas
-    return texto, usadas
+        return RECUSA, usadas, "vazamento_de_instrucoes"
+    return texto, usadas, None

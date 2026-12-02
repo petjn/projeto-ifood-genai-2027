@@ -152,6 +152,22 @@ def _normalizar(texto):
     return texto.lower().strip()
 
 
+def senha_da_fila(id_da_entrada):
+    """Senha curta que a pessoa ouve e o painel mostra, guardada dentro do id: 'fC12-3a9f0b' -> 'C12'.
+    Entradas antigas (id sem '-') mostram o id como está."""
+    texto = str(id_da_entrada or "")
+    return texto[1:].split("-")[0] if "-" in texto else texto
+
+
+def texto_da_espera(posicao, espera_min):
+    """'Você é o próximo!' no lugar de 'posição 1, espera de uns 0 min'."""
+    if posicao and int(posicao) <= 1:
+        return "Você é o próximo!" + (f" A espera é de uns {espera_min} min." if espera_min else "")
+    if not espera_min:
+        return f"Posição {posicao}. Deve ser rapidinho."
+    return f"Posição {posicao}, espera de uns {espera_min} min."
+
+
 def _digitos(telefone):
     return "".join(c for c in str(telefone or "") if c.isdigit())[-11:]
 
@@ -708,12 +724,19 @@ class Ferramentas:
         grupos, espera = self._fila_agora(r)
         if self.pede_confirmacao:
             return self._aguardar_confirmacao(
-                "entrar_na_fila", f"Entrar na fila de {r['nome']}: {nome}, {int(pessoas)} pessoas, espera de uns {espera} min"
+                "entrar_na_fila", f"Entrar na fila de {r['nome']}: {nome}, {int(pessoas)} pessoas. {texto_da_espera(grupos + 1, espera)}"
                 + (", com aviso no telefone" if telefone else ""),
                 nome=nome, pessoas=int(pessoas), telefone=telefone, restaurante=r["id"])
         with self.banco.begin() as c:
             uid = self._usuario(c, telefone, nome)
-            fid = "f" + uuid.uuid4().hex[:7]
+            # Senha curta e legível (C = celular, T = totem, número do dia nesta casa); o id interno continua único.
+            letra = "C" if self.canal == "celular" else "T"
+            inicio_do_dia = self.agora.replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
+            numero = c.execute(text("select count(*) from fila_entradas where restaurante_id = :r and id like :prefixo "
+                                    "and criado_em >= :inicio"),
+                               {"r": r["id"], "prefixo": f"f{letra}%-%", "inicio": inicio_do_dia}).scalar() + 1
+            senha = f"{letra}{numero}"
+            fid = f"f{senha}-{uuid.uuid4().hex[:6]}"
             c.execute(text("insert into fila_entradas (id, restaurante_id, usuario_id, nome_chamada, pessoas, telefone, "
                            "status, criado_em, espera_estimada_min, origem) values (:id, :r, :u, :n, :p, :t, 'aguardando', :c, :e, :canal)"),
                       {"id": fid, "r": r["id"], "u": uid, "n": nome, "p": int(pessoas), "t": telefone or None,
@@ -721,7 +744,8 @@ class Ferramentas:
             saldo = self._giftback(c, uid, r["id"])
         self.registro.append(f"Fila: {nome} ({pessoas}p) em {r['nome']}")
         extras = [p for p in self.ver_promocoes(r["id"], int(pessoas)) if p.get("exclusiva_do_totem")]
-        return {"ok": True, "senha": fid, "restaurante": r["nome"], "posicao": grupos + 1, "espera_estimada_min": espera,
+        return {"ok": True, "senha": senha, "id": fid, "restaurante": r["nome"], "posicao": grupos + 1,
+                "espera_estimada_min": espera, "situacao": texto_da_espera(grupos + 1, espera),
                 "aviso_por_sms": bool(telefone), "giftback_disponivel_reais": saldo,
                 "promocoes_exclusivas_do_totem": extras}
 
@@ -742,7 +766,7 @@ class Ferramentas:
         if res.get("ok"):
             with self.banco.begin() as c:
                 c.execute(text("update fila_entradas set status = 'sentado', espera_estimada_min = 0 where id = :id"),
-                          {"id": res["senha"]})
+                          {"id": res["id"]})
             self.registro[-1] = f"Mesa livre: {nome} ({pessoas}p), {lugar}"
             res.update({"lugar": lugar, "posicao": 0, "espera_estimada_min": 0})
         return res

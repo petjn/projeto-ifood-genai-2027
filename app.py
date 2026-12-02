@@ -22,8 +22,9 @@ import cardapio
 import clima
 import copiloto
 import mapa
+import observabilidade
 from porques import PORQUES
-from ferramentas import (CATALOGO, DIAS, PASTA as PASTA_DADOS, MAX_PESSOAS, RESTAURANTES, Ferramentas, celular, conectar_banco,
+from ferramentas import (CATALOGO, DIAS, senha_da_fila, texto_da_espera, PASTA as PASTA_DADOS, MAX_PESSOAS, RESTAURANTES, Ferramentas, celular, conectar_banco,
                          banco_conecta, origem_da_localizacao, origem_do_bairro,
                          promocoes_do_copiloto, situacao_da_promocao)
 
@@ -47,6 +48,9 @@ def config(nome, padrao=None):
     return os.environ.get(nome, padrao)
 
 
+observabilidade.configurar(config)  # LangSmith: só liga com LANGSMITH_API_KEY nos Secrets (senão, nada muda)
+
+
 @st.cache_resource
 def banco():
     return conectar_banco(config("DATABASE_URL"))
@@ -61,6 +65,8 @@ def banco_ok():
 
 DEMO = [r for r in CATALOGO["restaurantes"] if r["destaque_demo"]]
 COM_TOTEM = DEMO + [r for r in CATALOGO["restaurantes"] if r["tem_totem"] and not r["destaque_demo"]]
+# Todo restaurante do Comer Fora tem conta e recebe fila e reserva pelo celular, então todos têm painel (com ou sem totem).
+TODOS = DEMO + sorted((r for r in CATALOGO["restaurantes"] if not r["destaque_demo"]), key=lambda r: r["nome"])
 
 # Contas fictícias da demo: quem testa escolhe uma na barra lateral e vê o nome e o telefone para usar
 # (ex.: confirmar a reserva no totem). Cada conta parte de um bairro, que muda o mapa e as distâncias do Voltinha.
@@ -80,8 +86,9 @@ BAIRROS = sorted({r["bairro"] for r in CATALOGO["restaurantes"]})
 # guardar de novo no início de cada execução mantém a escolha ao ir ao painel e voltar (e a conversa não recomeça).
 for campo, padrao in {"w_conta": "Ariel", "w_local": False, "w_bairro": "Pinheiros", "w_clima": "Real (Open-Meteo)"}.items():
     st.session_state[campo] = st.session_state.get(campo, padrao)
-if "w_totem" in st.session_state:
-    st.session_state.w_totem = st.session_state.w_totem
+for campo in ("w_totem", "w_painel"):
+    if campo in st.session_state:
+        st.session_state[campo] = st.session_state[campo]
 
 with st.sidebar:
     tela = st.radio("Tela", ["📱 Celular (antes de sair)", "🏪 Totem (na chegada)", "📊 Painel do restaurante"])
@@ -89,9 +96,16 @@ with st.sidebar:
         usar_local = st.toggle("📍 Usar minha localização", key="w_local", help="O navegador pede permissão. A localização vale só para "
                                "esta conversa e não é gravada no banco. Sem permissão, usa o bairro abaixo.")
         bairro = st.selectbox("Se não, você está em" if usar_local else "Você está em", BAIRROS, key="w_bairro")
-    else:
+    elif tela.startswith("🏪"):
         totem_id = st.selectbox("Restaurante", [r["id"] for r in COM_TOTEM], key="w_totem",
-                                format_func=lambda i: f"{RESTAURANTES[i]['nome']} · {RESTAURANTES[i]['culinaria']}")
+                                format_func=lambda i: f"{RESTAURANTES[i]['nome']} · {RESTAURANTES[i]['culinaria']}",
+                                help="Só os restaurantes que já têm totem na porta.")
+    else:
+        totem_id = st.selectbox("Restaurante", [r["id"] for r in TODOS], key="w_painel",
+                                format_func=lambda i: f"{RESTAURANTES[i]['nome']} · {RESTAURANTES[i]['culinaria']}"
+                                                      + ("" if RESTAURANTES[i]["tem_totem"] else " · sem totem"),
+                                help=f"Os {len(TODOS)} restaurantes têm conta no Comer Fora e recebem fila e reserva pelo celular. "
+                                     "Os que têm totem também recebem quem chega na porta.")
     simular = st.toggle("Simular data e hora", help="Útil para demonstrar fora do horário de funcionamento.")
     agora = datetime.now(FUSO).replace(second=0, microsecond=0)
     if simular:
@@ -111,6 +125,7 @@ with st.sidebar:
     explicar = st.toggle("💡 Mostrar o porquê", help="Para quem avalia: coloca um botão 💡 perto de cada função, "
                          "explicando por que ela existe e qual dor do Comer Fora resolve.")
     st.caption("Dados 100% fictícios, criados para o case. Nenhum dado real do iFood ou de pessoas.")
+    st.caption(observabilidade.situacao())  # rastreamento do Voltinha: ligado ou desligado, e por quê
     st.divider()
     st.caption("Feito por **Petkovic Januário**  \n[petkovic_jn@outlook.com](mailto:petkovic_jn@outlook.com)")
 
@@ -354,7 +369,7 @@ def resultado_em_texto(res):
         return "Não deu certo: " + str(res.get("erro") or res.get("motivo"))
     if "senha" in res:
         return (f"Pronto, você está na fila de {res['restaurante']}! **Anota aí! Sua senha é {res['senha']}.** "
-                f"Posição {res['posicao']}, espera de uns {res['espera_estimada_min']} min.")
+                + texto_da_espera(res["posicao"], res["espera_estimada_min"]))
     if "codigo" in res:
         return (f"Reserva confirmada em {res['restaurante']}, {res['data']} às {res['hora']}, {res['pessoas']} pessoas. "
                 f"**Anota aí! Seu código de reserva é {res['codigo']}.**")
@@ -459,7 +474,7 @@ def tela_totem():
                 st.error("Diga quantas pessoas são.")
             elif enviar and telefone is not None:
                 res = f.entrar_na_fila(nome or "Cliente", pessoas, telefone)
-                mostrar(res, "Pronto! **Anota aí! Sua senha é {senha}.** Posição {posicao}, espera de uns {espera_estimada_min} min.")
+                mostrar(res, "Pronto! **Anota aí! Sua senha é {senha}.** " + texto_da_espera(res.get("posicao"), res.get("espera_estimada_min")))
                 if res.get("ok") and not telefone:
                     st.info("Sem telefone, fique de olho no painel da entrada. Com telefone, avisamos você e guardamos seu Cashback.")
                 for p in res.get("promocoes_exclusivas_do_totem", []):
@@ -517,6 +532,8 @@ def botao_flutuante_do_voltinha():
 def tela_painel():
     r = RESTAURANTES[totem_id]
     st.title(f"📊 Painel · {r['nome']}")
+    if not r["tem_totem"]:
+        st.caption("Esta casa ainda não tem totem: aqui aparecem a fila e as reservas que chegam pelo celular.")
     if not banco_ok()[0]:
         st.info("O painel volta a funcionar assim que o banco conectar.")
         return
@@ -533,7 +550,7 @@ def tela_operacao(r):
     st.caption("O que o celular e o totem gravaram no banco. Atualiza a cada clique.")
     porque("operacao")
     with banco().connect() as c:
-        fila = pd.read_sql(text("select id as senha, nome_chamada as nome, pessoas, telefone, status, espera_estimada_min, "
+        fila = pd.read_sql(text("select id, nome_chamada as nome, pessoas, telefone, status, espera_estimada_min, "
                                 "criado_em, origem from fila_entradas where restaurante_id = :r order by criado_em"), c, params={"r": r["id"]})
         reservas = pd.read_sql(text("select s.data, s.hora, v.pessoas, v.codigo, v.status, v.origem, u.nome, u.telefone "
                                     "from reservas v join reserva_slots s on s.id = v.slot_id left join usuarios u on u.id = v.usuario_id "
@@ -542,6 +559,7 @@ def tela_operacao(r):
                                      "from promocao_ativacoes a join promocoes p on p.id = a.promocao_id "
                                      "where p.restaurante_id = :r order by a.criado_em"), c, params={"r": r["id"]})
 
+    fila.insert(0, "senha", fila.id.map(senha_da_fila))  # senha curta para chamar (ex.: C12); o id fica só por dentro
     aguardando = fila[fila.status == "aguardando"]
     do_totem = fila[fila.origem == "totem"]
     com_telefone = do_totem.telefone.notna().sum()
@@ -551,16 +569,20 @@ def tela_operacao(r):
     b.metric("Reservas", len(reservas))
     c_.metric("Cupons ativados", len(ativacoes), help="Quantas vezes clientes ativaram uma promoção (cupom guardado no telefone).")
     taxa = f"{com_telefone / len(do_totem):.0%}".replace("%", " %") if len(do_totem) else "sem entradas"
-    d.metric("Telefones captados", f"{com_telefone} de {len(do_totem)}", delta=taxa, delta_color="off", delta_arrow="off",
-             help="Das entradas na fila feitas pelo totem, em quantas o cliente deixou o telefone e autorizou o uso "
-                  "(referência do case: 50%). Telefone = canal para CRM, cupons e Cashback.")
+    if not r["tem_totem"]:
+        d.metric("Telefones captados", "sem totem", help="Este indicador mede o totem: em quantas entradas na fila pela porta o "
+                 "cliente deixou o telefone. Esta casa ainda não tem totem (no celular, a conta do iFood já traz o telefone).")
+    else:
+        d.metric("Telefones captados", f"{com_telefone} de {len(do_totem)}", delta=taxa, delta_color="off", delta_arrow="off",
+                 help="Das entradas na fila feitas pelo totem, em quantas o cliente deixou o telefone e autorizou o uso "
+                      "(referência do case: 50%). Telefone = canal para CRM, cupons e Cashback.")
 
     st.subheader("Fila")
     if st.button("Chamar próximo", disabled=aguardando.empty):
         with banco().begin() as c:
-            c.execute(text("update fila_entradas set status = 'chamado' where id = :id"), {"id": aguardando.iloc[0].senha})
+            c.execute(text("update fila_entradas set status = 'chamado' where id = :id"), {"id": aguardando.iloc[0].id})
         st.rerun()
-    st.dataframe(aguardando, hide_index=True, width="stretch")
+    st.dataframe(aguardando.drop(columns="id"), hide_index=True, width="stretch")
     st.subheader("Reservas")
     st.dataframe(reservas, hide_index=True, width="stretch")
     st.subheader("Cupons ativados por clientes")
@@ -569,9 +591,14 @@ def tela_operacao(r):
 
 def tela_copiloto(r):
     st.caption("O copiloto lê o histórico de fila, acha os horários vazios e sugere uma promoção para eles. "
-               "Nada vai para o totem sem a sua aprovação.")
+               + ("Nada vai para o totem sem a sua aprovação." if r["tem_totem"] else
+                  "Sem totem, a promoção aprovada vai para o app (o Voltinha oferece no celular). Nada é publicado sem a sua aprovação."))
     porque("copiloto")
     vazios, pico = copiloto.horarios_vazios(r["id"])
+    if not pico:  # sem histórico de espera (nesta demo, só as casas com totem têm)
+        st.info("Ainda não há histórico de fila desta casa. Ele se forma com as entradas na fila pelo celular "
+                "(e pelo totem, quando houver); com ele, o Copiloto acha os horários vazios e sugere promoções.")
+        return
     limite = copiloto.limite_de_vazio(pico)
     st.markdown("**Mesas na fila em média, por dia e hora**", help=(
         "Cada quadrado mostra quantas mesas costumam estar esperando na fila naquele dia da semana e naquela hora. "
@@ -621,13 +648,15 @@ def tela_copiloto(r):
             proposta.titulo = st.text_input("Título que o cliente vê", proposta.titulo, max_chars=60, key=f"tit_{r['id']}_{proposta.titulo}")
             st.markdown(f"{', '.join(DIAS[d - 1] for d in proposta.dias_semana)} · {proposta.hora_inicio}-{proposta.hora_fim} · "
                         f"válida por {proposta.validade_dias} dias")
-            st.caption("Regras para o cliente: " + "; ".join(copiloto.regras_em_texto(proposta)))
+            st.caption("Regras para o cliente: " + "; ".join(copiloto.regras_em_texto(proposta, r["tem_totem"])))
             problemas = copiloto.conferir(banco(), proposta, r["id"])
             for problema in problemas:
                 st.warning("Não pode aprovar: " + problema)
-            if st.button("Aprovar e publicar no totem", disabled=bool(problemas), type="primary"):
-                codigo = copiloto.publicar(banco(), proposta, r["id"], agora)
-                st.toast(f"Publicada! Código {codigo}. Aparece na lista abaixo; o totem oferece no dia e horário dela.")
+            onde = "no totem" if r["tem_totem"] else "no app"
+            if st.button(f"Aprovar e publicar {onde}", disabled=bool(problemas), type="primary"):
+                codigo = copiloto.publicar(banco(), proposta, r["id"], agora, r["tem_totem"])
+                st.toast(f"Publicada! Código {codigo}. Aparece na lista abaixo; {'o totem' if r['tem_totem'] else 'o Voltinha'} "
+                         "oferece no dia e horário dela.")
                 st.rerun()
     else:
         st.info("Nenhum horário vazio no histórico deste restaurante.")

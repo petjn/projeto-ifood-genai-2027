@@ -134,11 +134,12 @@ def conferir(banco, proposta, restaurante_id):
     return problemas
 
 
-def regras_em_texto(proposta):
+def regras_em_texto(proposta, tem_totem=True):
     """As regras mostradas ao cliente são montadas pelo código, não pela IA."""
     regras = [f"válida das {proposta.hora_inicio} às {proposta.hora_fim}",
               "dias: " + ", ".join(DIAS[d - 1] for d in sorted(proposta.dias_semana)),
-              "ativada somente pelo totem", "não cumulativa com outras promoções", "1 uso por pessoa"]
+              "ativada somente pelo totem" if tem_totem else "ativada pelo app",
+              "não cumulativa com outras promoções", "1 uso por pessoa"]
     if proposta.pessoas_min > 1:
         regras.insert(2, f"mínimo de {proposta.pessoas_min} pessoas na mesa")
     if proposta.tipo == "item_cortesia":
@@ -154,8 +155,9 @@ def beneficio_da_proposta(banco, proposta, restaurante_id):
     return {"sobremesa": "cortesia_doce", "entrada": "cortesia_entrada", "bebida": "cortesia_bebida"}.get(categoria, "cortesia")
 
 
-def publicar(banco, proposta, restaurante_id, agora):
-    """Grava a promoção aprovada. A partir daqui, ver_promocoes do totem já a encontra."""
+def publicar(banco, proposta, restaurante_id, agora, tem_totem=True):
+    """Grava a promoção aprovada. A partir daqui, ver_promocoes já a encontra: só no totem, se a casa tem totem;
+    no app (Voltinha no celular), se não tem."""
     postgres = banco.dialect.name == "postgresql"
     def lista(v):
         return v if postgres else json.dumps(v, ensure_ascii=False)
@@ -163,13 +165,13 @@ def publicar(banco, proposta, restaurante_id, agora):
     with banco.begin() as c:
         c.execute(text("insert into promocoes (id, restaurante_id, tipo, titulo, valor, dias_semana, hora_inicio, hora_fim, "
                        "pessoas_min, conta_minima, canal, valido_de, valido_ate, limite_por_usuario, cumulativa, codigo, regras, ativa, "
-                       "beneficio, itens) values (:id, :r, :tipo, :titulo, :valor, :dias, :hi, :hf, :pmin, 0, 'exclusivo_totem', :de, :ate, "
+                       "beneficio, itens) values (:id, :r, :tipo, :titulo, :valor, :dias, :hi, :hf, :pmin, 0, :canal, :de, :ate, "
                        "1, false, :cod, :regras, true, :ben, :itens)"),
-                  {"id": "cp" + uuid.uuid4().hex[:6], "r": restaurante_id, "tipo": proposta.tipo, "titulo": proposta.titulo,
+                  {"id": "cp" + uuid.uuid4().hex[:6], "r": restaurante_id, "canal": "exclusivo_totem" if tem_totem else "app_e_totem", "tipo": proposta.tipo, "titulo": proposta.titulo,
                    "valor": proposta.valor, "dias": lista(sorted(proposta.dias_semana)), "hi": proposta.hora_inicio,
                    "hf": proposta.hora_fim, "pmin": max(1, proposta.pessoas_min), "de": agora.date().isoformat(),
                    "ate": (agora + timedelta(days=proposta.validade_dias)).date().isoformat(), "cod": codigo,
-                   "regras": lista(regras_em_texto(proposta)), "ben": beneficio_da_proposta(banco, proposta, restaurante_id),
+                   "regras": lista(regras_em_texto(proposta, tem_totem)), "ben": beneficio_da_proposta(banco, proposta, restaurante_id),
                    "itens": lista([proposta.item_cortesia] if proposta.tipo == "item_cortesia" else [])})
     return codigo
 

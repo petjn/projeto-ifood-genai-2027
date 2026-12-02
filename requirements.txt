@@ -5,3 +5,4 @@ psycopg[binary]==3.3.9
 streamlit-js-eval==1.0.0
 folium==1.0.0
 streamlit-folium==0.28.1
+langsmith==0.16.6
