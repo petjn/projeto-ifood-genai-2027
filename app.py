@@ -29,6 +29,12 @@ from ferramentas import (CATALOGO, DIAS, PASTA as PASTA_DADOS, MAX_PESSOAS, REST
 
 st.set_page_config(page_title="iFood Comer Fora", page_icon="🍽️", layout="centered")
 FUSO = ZoneInfo("America/Sao_Paulo")
+# Regra da casa: nenhum texto cortado em botão. O Streamlit corta rótulos longos com "..."; aqui eles quebram a linha.
+st.markdown("""<style>
+.stButton button, .stFormSubmitButton button, [data-testid="stPopover"] button {height: auto; min-height: 2.5rem;}
+.stButton button *, .stFormSubmitButton button *, [data-testid="stPopover"] button * {
+    white-space: normal !important; overflow: visible !important; text-overflow: clip !important;}
+</style>""", unsafe_allow_html=True)
 
 
 def config(nome, padrao=None):
@@ -206,17 +212,21 @@ def tela_celular():
     if not chave:
         st.error("Falta a chave do Gemini (GEMINI_API_KEY nos Secrets).")
         return
-    conversa_com_voltinha(f, "celular", chave,
+    conversa_com_voltinha(f, "celular", chave, altura=380, saudacao=
         f"Oi, {conta['nome']}! Sou o **Voltinha** e tô aqui pra te ajudar a escolher aonde ir. Diz pra mim, tá com fome de quê? "
         "Alguma culinária específica? Desejando algum prato? Te ajudo a saber mais sobre os restaurantes, como chegar lá, "
         "seus cardápios, benefícios e até guardo seu lugar na fila ou reservo, se preferir!")
 
 
 def destaque_do_mapa(prefixo):
-    """Restaurantes citados na resposta mais recente do Voltinha que citou algum (depois do último "Ver todos")."""
+    """O que o mapa mostra, pela resposta mais recente do Voltinha que mexeu nele (depois do último "Ver os de perto"):
+    o pedido da função mostrar_no_mapa ("todos", lista de ids ou [] = os de perto) ou, sem ele, os restaurantes citados."""
     mensagens = st.session_state.get(f"{prefixo}_mensagens", [])
     desde = st.session_state.get(f"{prefixo}_mapa_todos", -1)
     for i in range(len(mensagens) - 1, desde, -1):
+        pedido = mensagens[i].get("mapa")
+        if pedido:
+            return "todos" if pedido["modo"] == "todos" else pedido.get("ids", [])
         if mensagens[i].get("citados"):
             return mensagens[i]["citados"]
     return []
@@ -228,9 +238,11 @@ def mapa_do_celular(f, prefixo):
     with st.container(key="mapa_celular"):
         if destaque:
             texto, botao = st.columns([3, 1], vertical_alignment="center")
-            n = len(destaque)
-            texto.caption(f"📍 {'O lugar' if n == 1 else f'Os {n} lugares'} que o Voltinha citou. Toque no ícone para ver os detalhes.")
-            if botao.button("Ver todos", icon=":material/map:", width="stretch"):
+            n = len(CATALOGO["restaurantes"]) if destaque == "todos" else len(destaque)
+            texto.caption(f"📍 Todos os {n} restaurantes do Comer Fora na cidade. Toque num ícone para ver os detalhes."
+                          if destaque == "todos" else
+                          f"📍 {'O lugar' if n == 1 else f'Os {n} lugares'} que o Voltinha citou. Toque no ícone para ver os detalhes.")
+            if botao.button("Ver os de perto", icon=":material/near_me:", width="stretch"):
                 st.session_state[f"{prefixo}_mapa_todos"] = len(st.session_state[f"{prefixo}_mensagens"]) - 1
                 st.rerun()
         else:
@@ -238,18 +250,28 @@ def mapa_do_celular(f, prefixo):
         mapa.mostrar_mapa(f, destaque, chave=f"{prefixo}_mapa")
 
 
-def conversa_com_voltinha(f, prefixo, chave, saudacao):
-    """A caixa de diálogo com o Voltinha (celular e totem). O que ele pode fazer depende de f (no totem, só a casa)."""
+def conversa_com_voltinha(f, prefixo, chave, saudacao, altura=None):
+    """A caixa de diálogo com o Voltinha (celular e totem). O que ele pode fazer depende de f (no totem, só a casa).
+    Com altura (celular, que tem o mapa em cima), a conversa rola dentro de uma caixa e o mapa não sai da tela."""
     conversa, mensagens = f"{prefixo}_conversa", f"{prefixo}_mensagens"
     if conversa not in st.session_state:
         st.session_state[conversa] = agente.criar_conversa(chave, config("GEMINI_MODEL", "gemini-3.5-flash-lite"), f)
         st.session_state[mensagens] = [{"papel": "assistant", "texto": saudacao}]
+    caixa = st.container(height=altura, key=f"{prefixo}_caixa_conversa") if altura else st.container()
+    pergunta = st.chat_input("Escreva aqui...", max_chars=agente.LIMITE_CARACTERES)
+    with caixa:
+        mostrar_conversa(f, conversa, mensagens, pergunta, f"{prefixo}_caixa_conversa" if altura else None)
+    if altura:
+        rolar_para_o_fim(f"{prefixo}_caixa_conversa", len(st.session_state[mensagens]))
+    confirmar_e_registro(f, mensagens)
+
+
+def mostrar_conversa(f, conversa, mensagens, pergunta, caixa_rolavel=None):
     for m in st.session_state[mensagens]:
         with st.chat_message(m["papel"]):
             st.markdown(m["texto"])
             if m.get("ferramentas"):
                 st.caption("🔎 Consultou: " + ", ".join(dict.fromkeys(CONSULTAS.get(n, "dados") for n in m["ferramentas"])))
-    pergunta = st.chat_input("Escreva aqui...", max_chars=agente.LIMITE_CARACTERES)
     if pergunta:
         st.session_state[mensagens].append({"papel": "user", "texto": pergunta})
         with st.chat_message("user"):  # a mensagem aparece na hora, antes da resposta
@@ -257,6 +279,9 @@ def conversa_com_voltinha(f, prefixo, chave, saudacao):
         with st.chat_message("assistant"):  # três pontinhos enquanto o Voltinha "digita"
             digitando = st.empty()
             digitando.markdown(DIGITANDO, unsafe_allow_html=True)
+            if caixa_rolavel:  # a pergunta e os três pontinhos ficam à vista enquanto o Voltinha responde
+                rolar_para_o_fim(caixa_rolavel, len(st.session_state[mensagens]))
+            f.mapa_pedido = None  # só vale o pedido desta resposta
             try:
                 resposta, usadas = agente.perguntar(st.session_state[conversa], pergunta, f)
             except Exception as erro:  # limite do plano grátis, rede, chave inválida...
@@ -264,8 +289,27 @@ def conversa_com_voltinha(f, prefixo, chave, saudacao):
                 resposta, usadas = f"Tive um problema para responder agora. Tente de novo em instantes. ({type(erro).__name__}: {str(erro)[:300]})", []
             digitando.empty()
         st.session_state[mensagens].append({"papel": "assistant", "texto": resposta, "ferramentas": usadas,
-                                            "citados": mapa.citados(resposta)})  # o mapa destaca só esses (sem IA)
+                                            "mapa": getattr(f, "mapa_pedido", None),  # pedido de mostrar_no_mapa, se houve
+                                            "citados": mapa.citados(resposta)})  # senão, o mapa destaca os citados (sem IA)
         st.rerun()
+
+
+def rolar_para_o_fim(chave, n_mensagens):
+    """Leva a caixa da conversa até a última mensagem (o Streamlit abre a caixa rolável no topo).
+    n_mensagens muda o script a cada mensagem nova, para ele rodar de novo."""
+    st.iframe(f"""<script>
+    const rolar = () => {{
+      const caixa = window.parent.document.querySelector('.st-key-{chave}');
+      if (!caixa) return;
+      for (const el of [caixa, ...caixa.querySelectorAll('div')]) {{
+        if (el.scrollHeight > el.clientHeight + 4 && getComputedStyle(el).overflowY !== 'visible') el.scrollTop = el.scrollHeight;
+      }}
+    }};
+    rolar(); setTimeout(rolar, 300); setTimeout(rolar, 1000);  // {n_mensagens}
+    </script>""", height=1)
+
+
+def confirmar_e_registro(f, mensagens):
     if f.pendente:  # o agente pediu para gravar: só grava se a pessoa tocar em Confirmar
         with st.container(border=True):
             st.markdown(f"**Confirma?** {f.pendente['descricao']}")
@@ -301,7 +345,8 @@ def encerrar_conversa(prefixo):
 
 # O que a tela mostra embaixo de cada resposta (para auditar), sem expor os nomes internos das funções.
 CONSULTAS = {"buscar_restaurantes": "restaurantes", "buscar_prato": "cardápios", "ver_restaurante": "detalhes do restaurante",
-             "ver_promocoes": "promoções", "entrar_na_fila": "fila", "reservar_mesa": "reservas", "ativar_promocao": "cupons"}
+             "ver_promocoes": "promoções", "entrar_na_fila": "fila", "reservar_mesa": "reservas", "ativar_promocao": "cupons",
+             "mostrar_no_mapa": "mapa"}
 
 
 def resultado_em_texto(res):
@@ -347,7 +392,8 @@ def tela_totem():
         botao_flutuante_do_voltinha()
 
     if modo == "inicio":
-        botoes = [("🕒 Entrar na fila", "fila"), ("📖 Cardápio", "cardapio"), ("🏷️ Promoções e Cashback", "promocoes")]
+        botoes = [("🍽️ Escolher uma mesa ou entrar na fila", "fila"), ("📖 Cardápio", "cardapio"),
+                  ("🏷️ Promoções e Cashback", "promocoes")]
         if r["aceita_reserva"]:  # nem todo restaurante aceita reserva: sem reserva, o totem só mostra fila e promoções
             botoes.insert(0, ("📅 Tenho reserva", "reserva"))
         for coluna, (rotulo, destino) in zip(st.columns(len(botoes)), botoes):
@@ -382,7 +428,27 @@ def tela_totem():
             busca = st.text_input("Código da reserva (RES-XXXX) ou telefone")
             if st.form_submit_button("Confirmar chegada", type="primary"):
                 mostrar(f.confirmar_chegada(busca), "Bem-vindo, {nome}! Reserva {codigo} das {hora} para {pessoas} pessoas confirmada.")
+    elif modo == "fila" and f.mesa_livre_agora():  # ninguém esperando: a pessoa escolhe onde sentar, sem fila
+        st.success("**Tem mesa livre agora!** Escolha onde quer sentar.")
+        with st.form("mesa"):
+            lugares = ["Salão"] + (["Área externa"] if r["area_externa"] else [])
+            lugar = st.radio("Onde prefere sentar?", lugares, horizontal=True)
+            nome = st.text_input("Seu nome")
+            pessoas = st.number_input("Quantas pessoas?", 1, MAX_PESSOAS, value=None, placeholder="Digite de 1 a 10",
+                                      help="Até 10 pessoas, o padrão do Comer Fora.")
+            telefone = telefone_com_consentimento("mesa", "Telefone: guardamos seu Cashback e cupons (opcional)")
+            enviar = st.form_submit_button("Ir para a mesa", type="primary")
+            if enviar and not pessoas:
+                st.error("Diga quantas pessoas são.")
+            elif enviar and telefone is not None:
+                res = f.sentar_agora(nome or "Cliente", pessoas, telefone, lugar.lower())
+                mostrar(res, "Pode entrar! Escolha uma mesa livre " + ("na área externa" if lugar == "Área externa" else "no salão")
+                        + " e bom apetite.")
+                for p in res.get("promocoes_exclusivas_do_totem", []):
+                    st.info(f"Presente do totem: {p['titulo']}. Ative em Promoções e Cashback.")
     elif modo == "fila":
+        if info["aberto_agora"]:
+            st.info(f"Sem mesa livre agora. Entre na fila: a espera é de uns {info['espera_estimada_min']} min.")
         with st.form("fila"):
             nome = st.text_input("Nome para chamar")
             pessoas = st.number_input("Quantas pessoas?", 1, MAX_PESSOAS, value=None, placeholder="Digite de 1 a 10",

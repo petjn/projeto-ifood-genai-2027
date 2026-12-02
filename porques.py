@@ -13,6 +13,7 @@ PORQUES = {
     "mapa": ("Mapa", "Por que o mapa acima da conversa?",
         "Escolher onde comer é também ver onde fica. O mapa mostra a pessoa e os restaurantes ao redor; quando o Voltinha "
         "cita lugares, ficam só eles, e um toque no ícone abre preço médio, benefícios de hoje e endereço. "
+        "Dá para pedir ao Voltinha (\"mostra todos no mapa\"): ele tem uma função que só muda o mapa. "
         "Usa OpenStreetMap (gratuito) e as coordenadas da base. Não gasta IA: o filtro compara os nomes na resposta, em código."),
     "clima": ("Clima", "Por que o clima?",
         "Chuva ou calor mudam a escolha. Com chuva, o Voltinha prefere lugares bem perto ou perto do metrô; "
@@ -46,8 +47,9 @@ PORQUES = {
     "reserva": ("Tenho reserva", "Por que \"Tenho reserva\"?",
         "São +500 mil reservas de mesa por mês: quem reservou não deveria entrar na fila nem esperar a recepção. "
         "Confirmar a chegada no totem libera a mesa, e o restaurante vê no painel quem chegou."),
-    "fila": ("Fila", "Por que a fila com aviso por telefone?",
-        "Com o telefone, a casa avisa a vez e a pessoa pode dar uma volta em vez de esperar em pé. 50% dos usuários "
+    "fila": ("Mesa ou fila", "Por que \"Escolher uma mesa ou entrar na fila\"?",
+        "Nem sempre há fila: se ninguém está esperando, o totem manda direto para uma mesa livre (salão ou área externa). "
+        "Se há espera, a pessoa entra na fila. Com o telefone, a casa avisa a vez e a pessoa pode dar uma volta em vez de esperar em pé. 50% dos usuários "
         "aceitaram deixar o telefone no totem: é o canal para CRM, cupons e Cashback. Sempre opcional e com consentimento (LGPD)."),
     "cardapio": ("Cardápio", "Por que o cardápio?",
         "Hoje o Comer Fora não mostra cardápio, e alguns restaurantes colocam o cardápio no campo \"Sobre\": é uma falta "

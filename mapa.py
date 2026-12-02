@@ -57,7 +57,10 @@ def citados(texto):
 
 
 def restaurantes_do_mapa(origem, destaque):
-    """Com destaque, só os citados. Sem destaque, os de perto (até RAIO_M ou os MINIMO mais próximos)."""
+    """destaque = "todos" (a cidade toda), uma lista de ids (só esses) ou vazio (os de perto: até RAIO_M ou os MINIMO
+    mais próximos)."""
+    if destaque == "todos":
+        return list(CATALOGO["restaurantes"])
     if destaque:
         return [r for r in CATALOGO["restaurantes"] if r["id"] in destaque]
     perto = sorted(CATALOGO["restaurantes"], key=lambda r: _distancia_m(origem, r))
@@ -99,7 +102,7 @@ def _enquadrar(pontos):
     return [[min(lats) - dlat * 0.12, min(lngs) - dlng * 0.15], [max(lats) + dlat * 0.3, max(lngs) + dlng * 0.15]]
 
 
-def mostrar_mapa(f, destaque, chave, altura=340):
+def mostrar_mapa(f, destaque, chave, altura=230):
     """Desenha o mapa. f é o atendimento (Ferramentas): dá a origem e os dados de cada casa."""
     origem = f.origem
     lista = restaurantes_do_mapa(origem, destaque)

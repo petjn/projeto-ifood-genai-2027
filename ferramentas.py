@@ -308,14 +308,15 @@ class Ferramentas:
         if self.so_esta_casa:
             return [self.ver_restaurante, self.ver_promocoes, self.entrar_na_fila, self.reservar_mesa, self.ativar_promocao]
         return [self.buscar_restaurantes, self.buscar_prato, self.ver_restaurante, self.ver_promocoes,
-                self.entrar_na_fila, self.reservar_mesa, self.ativar_promocao]
+                self.entrar_na_fila, self.reservar_mesa, self.ativar_promocao, self.mostrar_no_mapa]
 
     # ---------- confirmação na tela (o modelo não vê)
 
     def _aguardar_confirmacao(self, acao, descricao, **argumentos):
         self.pendente = {"acao": acao, "descricao": descricao, "argumentos": argumentos}
-        return {"ok": True, "aguardando_confirmacao": True, "resumo": descricao,
-                "mensagem": "Nada foi gravado ainda. A tela mostra um botão Confirmar: peça para a pessoa tocar nele."}
+        return {"ok": True, "aguardando_confirmacao": True, "feito": False, "resumo": descricao,
+                "mensagem": "Ainda não está feito: só vale quando a pessoa tocar no botão Confirmar da tela. "
+                            "Diga que deixou pronto e que falta o toque (ex.: \"Deixei a reserva pronta, é só tocar em Confirmar\")."}
 
     def confirmar_pendente(self):
         """Roda a ação pendente de verdade. Só a tela chama isto, quando a pessoa toca em Confirmar."""
@@ -398,7 +399,7 @@ class Ferramentas:
         aberto = self._aberto(r)
         info = {
             "id": r["id"], "nome": r["nome"], "culinaria": r["culinaria"], "bairro": r["bairro"],
-            "nota": r["nota"], "gasto_medio": f"em média R$ {r['ticket_medio']:.0f} por pessoa",  # linguagem simples, sem "$$" nem "ticket médio"
+            "nota": r["nota"], "gasto_medio": f"em média R$ {r['ticket_medio']:.0f} por pessoa",  # já em linguagem simples: o modelo repete como vem (o prompt não precisa proibir termos)
             "aberto_agora": aberto, "aceita_reserva": r["aceita_reserva"],
             "distancia_m": _distancia_m(self.origem, r),
             "beneficios_hoje": self._beneficios_em_texto(r),
@@ -724,6 +725,28 @@ class Ferramentas:
                 "aviso_por_sms": bool(telefone), "giftback_disponivel_reais": saldo,
                 "promocoes_exclusivas_do_totem": extras}
 
+    # ---------- botões do totem (o modelo não vê)
+
+    def mesa_livre_agora(self):
+        """Totem: há mesa livre quando ninguém espera na fila e o histórico desta hora não tem espera (até 5 min)."""
+        r = self.origem
+        if "culinaria" not in r or not self._aberto(r):
+            return False
+        mesas, espera = self._fila_agora(r)
+        return mesas == 0 and espera <= 5
+
+    def sentar_agora(self, nome, pessoas, telefone="", lugar="salão"):
+        """Totem com mesa livre: registra a chegada já como sentada (o painel vê quem chegou; o telefone vale para
+        Cashback e cupons, como na fila). Usa a mesma validação da fila."""
+        res = self.entrar_na_fila(nome, pessoas, telefone)
+        if res.get("ok"):
+            with self.banco.begin() as c:
+                c.execute(text("update fila_entradas set status = 'sentado', espera_estimada_min = 0 where id = :id"),
+                          {"id": res["senha"]})
+            self.registro[-1] = f"Mesa livre: {nome} ({pessoas}p), {lugar}"
+            res.update({"lugar": lugar, "posicao": 0, "espera_estimada_min": 0})
+        return res
+
     def reservar_mesa(self, nome: str, pessoas: int, data: str, hora: str, telefone: str = "", restaurante: str = "") -> dict:
         """Reserva mesa. GRAVA no banco. Só chame depois de o cliente confirmar todos os dados.
         Se o horário não tiver mesa, devolve horários livres próximos para oferecer.
@@ -777,6 +800,30 @@ class Ferramentas:
                        "cod": codigo, "c": self.agora.isoformat(), "canal": self.canal})
         self.registro.append(f"Reserva: {nome} ({pessoas}p) em {r['nome']}, {data} {hora}")
         return {"ok": True, "codigo": codigo, "restaurante": r["nome"], "data": data, "hora": hora, "pessoas": pessoas}
+
+    def mostrar_no_mapa(self, restaurantes: list[str] = [], todos: bool = False) -> dict:
+        """Muda o mapa que fica acima da conversa no celular. Use quando a pessoa pedir para ver lugares no mapa
+        ("mostra todos no mapa", "quero ver esses dois no mapa", "volta para os de perto"). Não grava nada.
+
+        Args:
+            restaurantes: nomes dos restaurantes para mostrar só eles (como vieram das outras funções).
+            todos: verdadeiro para mostrar todos os restaurantes do Comer Fora na cidade. Sem restaurantes e sem todos,
+                o mapa volta aos restaurantes perto da pessoa.
+        """
+        if todos:
+            self.mapa_pedido = {"modo": "todos"}
+            return {"ok": True, "mapa_mostra": f"todos os {len(CATALOGO['restaurantes'])} restaurantes do Comer Fora na cidade"}
+        achados = [self._achar_no_catalogo(nome) for nome in restaurantes or []]
+        ids = list(dict.fromkeys(r["id"] for r in achados if r))
+        nao_achados = [nome for nome, r in zip(restaurantes or [], achados) if not r]
+        if restaurantes and not ids:
+            return {"erro": "nenhum desses restaurantes está na base: " + ", ".join(nao_achados)}
+        self.mapa_pedido = {"modo": "alguns", "ids": ids} if ids else {"modo": "perto"}
+        resposta = {"ok": True, "mapa_mostra": ", ".join(RESTAURANTES[i]["nome"] for i in ids) if ids
+                    else "os restaurantes perto da pessoa"}
+        if nao_achados:
+            resposta["nao_encontrados"] = nao_achados
+        return resposta
 
     def ativar_promocao(self, codigo: str, telefone: str, nome: str = "", pessoas: int = 0) -> dict:
         """Ativa uma promoção válida e guarda o cupom no telefone do cliente. GRAVA no banco.

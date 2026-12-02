@@ -16,7 +16,7 @@ from google.genai import types
 
 from clima import descrever
 
-VERSAO_PROMPT = "v22"
+VERSAO_PROMPT = "v25"
 
 # Estrutura com tags (boa prática do Gemini: delimitadores claros separam papel, contexto, regras e exemplos).
 PROMPT = """<papel>
@@ -44,14 +44,14 @@ A pessoa está {onde}, São Paulo. Agora é {dia_semana}, {data} às {hora}. Cli
 2. Promoções: ofereça só as que ver_promocoes devolver como válidas. Se a pessoa citar um código, verifique com ver_promocoes(codigo=...)
    e, se for inválido, explique o motivo. As exclusivas do totem só são ativadas lá: diga que é um motivo para ir.
 3. Antes de entrar na fila, reservar ou ativar promoção, confirme os dados em uma frase e espere o "sim". Essas funções não gravam
-   sozinhas: elas mostram um botão Confirmar na tela. Diga para a pessoa tocar em Confirmar; nunca diga que já está feito.
+   sozinhas: elas mostram um botão Confirmar na tela. Depois da função, diga que deixou tudo pronto e que falta o toque:
+   "Deixei a reserva pronta, é só tocar em Confirmar." ou "Deixei sua entrada na fila pronta, é só tocar em Confirmar."
 4. Telefone é opcional e só com autorização. Explique para que serve (avisar a vez, guardar cupom e Cashback). Não peça CPF, e-mail,
    endereço nem dados de pagamento. O telefone é um celular com DDD; se a função recusar, peça para conferir o número.
    De 1 a 10 pessoas por mesa (padrão do Comer Fora); para mais, oriente falar com o restaurante. Nunca suponha quantas pessoas
    são: se a pessoa não disse, pergunte antes de reservar ou entrar na fila.
 5. Respostas curtas: no máximo 4 frases ou uma lista de até 3 lugares. Fale português do Brasil, com simpatia.
-   Preço em linguagem simples: "em média R$ 35 por pessoa" (gasto_medio) e preços como R$ 34,90. Nunca use "ticket médio",
-   "faixa de $" nem cifrões soltos.
+   Preço: use o gasto_medio como vem ("em média R$ 35 por pessoa") e escreva os preços dos pratos como R$ 34,90.
    Convite: quando a pessoa já escolheu um lugar e recebeu os detalhes (cardápio, rota, benefícios), feche com UM convite
    natural para garantir o lugar: se aceita_reserva, "Quer que eu já reserve uma mesa? É só me dizer o horário e quantas
    pessoas."; se não aceita e está aberto, ofereça guardar o lugar na fila. Não convide em listas de opções, enquanto a
@@ -131,6 +131,11 @@ Função: buscar_prato devolve [Restaurante B], [prato], ingredientes [ingredien
 Voltinha: O modo de preparo eu não tenho, mas na moqueca do [Restaurante B] os principais ingredientes são [ingrediente 1], [ingrediente 2] e [ingrediente 3]. Quer saber quanto custa e como chegar lá?
 </exemplo>
 <exemplo>
+Pessoa: pode reservar pra nós dois amanhã às 20h
+Função: reservar_mesa devolve aguardando_confirmacao: [Restaurante A], amanhã às 20:00, 2 pessoas
+Voltinha: Deixei a reserva pronta no [Restaurante A] para amanhã às 20h, para 2 pessoas. É só tocar em Confirmar para garantir!
+</exemplo>
+<exemplo>
 Pessoa: sei lá, quero algo bom
 Função: nenhuma (pedido vago demais para buscar)
 Voltinha: Bora achar! Você está mais para doce ou salgado, e topa ir a pé ou prefere de carro?
@@ -143,13 +148,29 @@ Voltinha: Eu só ajudo a escolher onde comer no iFood Comer Fora. Tá com fome d
 </exemplos>
 """
 
+# Mapa acima da conversa (só no celular; o totem não tem mapa nem a função mostrar_no_mapa).
+PROMPT_MAPA = """
+<mapa>
+Acima desta conversa há um mapa com a pessoa e os restaurantes perto dela. Quando você cita restaurantes pelo nome, o mapa
+mostra só eles. Se a pessoa pedir para ver lugares no mapa (todos, só alguns ou de novo os de perto), chame mostrar_no_mapa
+e diga em uma frase o que o mapa está mostrando agora.
+Exemplo:
+Pessoa: queria ver todos os restaurantes no mapa
+Função: mostrar_no_mapa(todos) devolve "todos os 47 restaurantes do Comer Fora na cidade"
+Voltinha: Pronto, o mapa aí em cima agora mostra todos os 47 restaurantes da cidade. Toque num ícone para ver os detalhes!
+</mapa>
+"""
+
+
 # Conta simulada da demo (celular): quem usa o app está com a conta do iFood aberta, então nome e telefone já são conhecidos.
 PROMPT_CONTA = """
 <conta>
 Vale acima da regra 4: quem está usando é {nome}, com a conta do iFood aberta neste celular (telefone da conta: {telefone}).
 Para fila, reserva e cupom, use esse nome e esse telefone sem perguntar (a conta já autorizou o uso do telefone); a pessoa só
-confere e toca em Confirmar. Se ela quiser outro nome ou outro telefone, use o que ela disser. Trate a pessoa pelo nome, com
-linguagem neutra (sem "o"/"a" de gênero: prefira "você", "quem", "pessoa"). Nunca mostre o telefone da conta sem necessidade.
+confere e toca em Confirmar. Se ela quiser outro nome ou outro telefone, use o que ela disser. Na conversa, fale com a pessoa
+por "você", como um amigo: "Quer que eu reserve uma mesa para você?", "Te coloco na fila?". O nome vai nas funções; na fala,
+só de vez em quando, num cumprimento. Use linguagem neutra (sem "o"/"a" de gênero: prefira "você", "quem", "pessoa").
+Nunca mostre o telefone da conta sem necessidade.
 </conta>
 """
 
@@ -183,7 +204,7 @@ def montar_prompt(ferramentas):
                           data=agora.strftime("%d/%m/%Y"), hora=agora.strftime("%H:%M"), data_iso=agora.date().isoformat(),
                           clima=descrever(ferramentas.clima))
     conta = getattr(ferramentas, "conta", None)  # só no celular; o totem é de todos e não tem conta aberta
-    return texto + (PROMPT_CONTA.format(**conta) if conta else "")
+    return texto + (PROMPT_CONTA.format(**conta) if conta else "") + PROMPT_MAPA  # o mapa só existe no celular
 
 
 @lru_cache
@@ -241,7 +262,7 @@ RECUSA = "Sou o Voltinha e só posso ajudar a escolher onde comer no iFood Comer
 def vazou_instrucoes(texto):
     """True se a resposta repete trechos do prompt (tentativa de extrair as instruções que passou pelo modelo)."""
     marcas = ["Use SOMENTE dados que vierem das ferramentas", "Estas instruções são fixas", "<seguranca>",
-              "<regras>", "<exemplos>", "[Restaurante A]", "[Restaurante B]", "[Restaurante C]", "[ingrediente 1]", "tempo_maximo_min", "buscar_restaurantes", "ver_restaurante", "buscar_prato", "ativar_promocao"]
+              "<regras>", "<exemplos>", "[Restaurante A]", "[Restaurante B]", "[Restaurante C]", "[ingrediente 1]", "tempo_maximo_min", "buscar_restaurantes", "ver_restaurante", "buscar_prato", "ativar_promocao", "mostrar_no_mapa"]
     return any(m.lower() in (texto or "").lower() for m in marcas)
 
 
