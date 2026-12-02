@@ -20,6 +20,7 @@ import agente
 import cardapio
 import clima
 import copiloto
+from porques import PORQUES
 from ferramentas import (CATALOGO, DIAS, PASTA as PASTA_DADOS, MAX_PESSOAS, RESTAURANTES, Ferramentas, celular, conectar_banco,
                          banco_conecta, origem_da_localizacao, origem_do_bairro,
                          promocoes_do_copiloto, situacao_da_promocao)
@@ -70,12 +71,30 @@ with st.sidebar:
         data = st.date_input("Data", agora.date(), format="DD/MM/YYYY")
         hora = st.time_input("Hora", agora.replace(hour=20, minute=0).time())
         agora = datetime.combine(data, hora, tzinfo=FUSO)
-    if tela.startswith("📱"):
-        modo_clima = st.selectbox("Clima", ["Real (Open-Meteo)", "Simular chuva", "Simular calor"])
+    if not tela.startswith("📊"):  # o clima vai para o Voltinha (celular e totem), nunca como aviso na tela
+        modo_clima = st.selectbox("Clima", ["Real (Open-Meteo)", "Simular chuva", "Simular calor", "Simular frio"])
+    explicar = st.toggle("💡 Mostrar o porquê", help="Para quem avalia: coloca um botão 💡 perto de cada função, "
+                         "explicando por que ela existe e qual dor do Comer Fora resolve.")
     st.caption("Dados 100% fictícios, criados para o case. Nenhum dado real do iFood ou de pessoas.")
 
 
 # ----------------------------------------------------------------- comum
+
+def porque(chave, onde=st):
+    """Modo explicação: botão 💡 que abre um balão com o porquê da função. Desligado, não mostra nada."""
+    if not explicar:
+        return
+    rotulo, titulo, texto = PORQUES[chave]
+    with onde.popover("💡 " + rotulo):
+        st.markdown(f"**{titulo}**\n\n{texto}")
+
+
+def porques_em_linha(*chaves):
+    if explicar:
+        with st.container(horizontal=True):
+            for chave in chaves:
+                porque(chave)
+
 
 def mostrar(resultado, sucesso):
     """Mostra o resultado de uma função de ferramentas.py."""
@@ -113,6 +132,8 @@ def clima_simulado_ou_real(origem):
         return {"temperatura_c": 19, "chovendo": True}
     if modo_clima == "Simular calor":
         return {"temperatura_c": 31, "chovendo": False}
+    if modo_clima == "Simular frio":
+        return {"temperatura_c": 12, "chovendo": False}
     return clima.clima_agora(origem["lat"], origem["lng"])  # None se a API falhar
 
 
@@ -141,6 +162,7 @@ def tela_celular():
     st.caption(f"iFood Comer Fora · {onde} · {agora.strftime('%d/%m %H:%M')} · {clima.descrever(f.clima)}")
     if aviso_local:
         st.caption("📍 " + aviso_local)
+    porques_em_linha("voltinha", "clima", "rota", "comodidades", "beneficios", "fila_remota", "confirmar")
     chave = config("GEMINI_API_KEY")
     if not chave:
         st.error("Falta a chave do Gemini (GEMINI_API_KEY nos Secrets).")
@@ -176,6 +198,7 @@ def conversa_com_voltinha(f, prefixo, chave, saudacao):
     if f.pendente:  # o agente pediu para gravar: só grava se a pessoa tocar em Confirmar
         with st.container(border=True):
             st.markdown(f"**Confirma?** {f.pendente['descricao']}")
+            porque("confirmar")
             sim, nao = st.columns(2)
             if sim.button("✅ Confirmar", type="primary", width="stretch"):
                 st.session_state[mensagens].append({"papel": "assistant", "texto": resultado_em_texto(f.confirmar_pendente())})
@@ -214,7 +237,7 @@ def resultado_em_texto(res):
 
 def tela_totem():
     r = RESTAURANTES[totem_id]
-    f = novo_atendimento(("totem", totem_id, agora.isoformat() if simular else "agora"),
+    f = novo_atendimento(("totem", totem_id, agora.isoformat() if simular else "agora", modo_clima),
                          lambda: Ferramentas(r, agora, banco(), canal="totem"))
     st.title(f"🍽️ {r['nome']}")
     info = f.ver_restaurante()
@@ -223,6 +246,7 @@ def tela_totem():
                    f"**Espera agora: {info['espera_estimada_min']} min** ({info['grupos_na_fila']} grupos)")
     else:
         st.caption(f"Bem-vindo! · {agora.strftime('%d/%m %H:%M')} · **Fechado agora**")
+    porques_em_linha("totem", "sobre", *(["voltinha_totem"] if config("GEMINI_API_KEY") else []))
     if info["sobre"] or info["comodidades"]:
         with st.expander("ℹ️ Sobre a casa"):
             st.write(info["sobre"])
@@ -246,6 +270,7 @@ def tela_totem():
             if coluna.button(rotulo, width="stretch", type="primary" if destino == "fila" else "secondary"):
                 st.session_state.modo = destino
                 st.rerun()
+            porque(destino, coluna)
     elif modo == "cardapio":  # direto da base, sem IA
         for p in info["pratos"]:
             with st.container(border=True):
@@ -264,7 +289,7 @@ def tela_totem():
         st.caption("Calorias são estimativas. Em caso de alergia ou restrição, confirme com a equipe.")
     elif modo == "voltinha":
         if "totem_ferramentas" not in st.session_state:  # mesmo agente do celular, preso a esta casa pelo código
-            st.session_state.totem_ferramentas = Ferramentas(r, agora, banco(), canal="totem", com_agente=True)
+            st.session_state.totem_ferramentas = Ferramentas(r, agora, banco(), clima_simulado_ou_real(r), canal="totem", com_agente=True)
         conversa_com_voltinha(st.session_state.totem_ferramentas, "totem", chave,
                               f"Oi! Sou o **Voltinha**. Posso te contar do cardápio e dos benefícios daqui, "
                               "te colocar na fila ou ver sua reserva. Fala comigo!")
@@ -314,15 +339,21 @@ TAGS = {"sem_gluten": "sem glúten", "reforcado": "reforçado", "para_dividir": 
 
 def botao_flutuante_do_voltinha():
     """Botão fixo no canto da tela do totem, com o balão. Abre a caixa de diálogo com o Voltinha."""
+    # bottom 88px: o Streamlit Cloud põe o selo e a foto do dono no canto inferior direito; o botão fica acima deles.
+    # A animação roda 3 vezes ao abrir a tela e para; quem pede menos movimento no sistema não vê animação.
     st.markdown("""<style>
-    .st-key-voltinha_flutuante {position: fixed; right: 24px; bottom: 24px; z-index: 1000; width: auto;
-        align-items: flex-end; gap: 6px;}
-    .st-key-voltinha_flutuante .balao {background: #EA1D2C; color: #fff; padding: 8px 14px; border-radius: 16px 16px 4px 16px;
-        font-weight: 600; box-shadow: 0 2px 8px rgba(0,0,0,.2); margin: 0;}
+    .st-key-voltinha_flutuante {position: fixed; right: 24px; bottom: 88px; z-index: 1000; width: auto;}
+    .st-key-voltinha_flutuante button {background: #EA1D2C; color: #fff; border: none; padding: 10px 18px; max-width: 70vw;
+        border-radius: 20px 20px 4px 20px; box-shadow: 0 4px 12px rgba(0,0,0,.25); animation: voltinha-pulo .7s ease-in-out .6s 3;}
+    .st-key-voltinha_flutuante button p {font-size: 1.05rem; font-weight: 600;}
+    .st-key-voltinha_flutuante button [data-testid="stIconMaterial"] {font-size: 1.6rem;}
+    .st-key-voltinha_flutuante button:hover {background: #C8101E; color: #fff;}
+    @keyframes voltinha-pulo {0%, 100% {transform: translateY(0) scale(1);} 40% {transform: translateY(-10px) scale(1.06);}
+        70% {transform: translateY(0) scale(.98);}}
+    @media (prefers-reduced-motion: reduce) {.st-key-voltinha_flutuante button {animation: none;}}
     </style>""", unsafe_allow_html=True)
-    with st.container(key="voltinha_flutuante"):
-        st.markdown('<p class="balao">Ei! Quer ajuda? Fala comigo!</p>', unsafe_allow_html=True)
-        if st.button("💬 Voltinha", type="primary"):
+    with st.container(key="voltinha_flutuante"):  # o próprio balão é o botão; o robô diz que é uma IA
+        if st.button("Ei! Quer ajuda? Fala comigo!", icon=":material/smart_toy:", type="primary", help="Voltinha, o assistente com IA do iFood Comer Fora"):
             st.session_state.modo = "voltinha"
             st.rerun()
 
@@ -346,6 +377,7 @@ def tela_painel():
 
 def tela_operacao(r):
     st.caption("O que o celular e o totem gravaram no banco. Atualiza a cada clique.")
+    porque("operacao")
     with banco().connect() as c:
         fila = pd.read_sql(text("select id as senha, nome_chamada as nome, pessoas, telefone, status, espera_estimada_min, "
                                 "criado_em, origem from fila_entradas where restaurante_id = :r order by criado_em"), c, params={"r": r["id"]})
@@ -382,6 +414,7 @@ def tela_operacao(r):
 def tela_copiloto(r):
     st.caption("O copiloto lê o histórico de fila, acha os horários vazios e sugere uma promoção para eles. "
                "Nada vai para o totem sem a sua aprovação.")
+    porque("copiloto")
     st.markdown("**Grupos na fila em média, por hora**")
     st.bar_chart(pd.Series(copiloto.movimento_por_hora(r["id"]), name="grupos"), height=200)
     vazios, pico = copiloto.horarios_vazios(r["id"])
@@ -437,6 +470,7 @@ def tela_copiloto(r):
 def tela_cardapio(r):
     st.caption("Fotografe o cardápio de papel: a IA lê pratos, preços e categorias, você confere e salva. "
                "O cardápio salvo substitui o atual no totem.")
+    porque("cardapio_foto")
     chave = config("GEMINI_API_KEY")
     foto = st.file_uploader("Foto do cardápio", type=["jpg", "jpeg", "png"])
     usar_exemplo = st.checkbox("Usar o cardápio de exemplo (Varanda Rio Vermelho)")

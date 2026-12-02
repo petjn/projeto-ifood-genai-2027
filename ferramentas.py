@@ -262,6 +262,10 @@ def situacao_da_promocao(promo, agora):
 
 # ----------------------------------------------------------------- ferramentas
 
+AVISO_FECHADOS = ("nenhum lugar ABERTO AGORA atende ao pedido; estes atendem, mas estão FECHADOS agora. "
+                  "Não diga que não existe: diga que estão fechados, quando abrem (abre) e ofereça reserva onde aceita_reserva for verdadeiro")
+
+
 class Ferramentas:
     """Um objeto por atendimento: sabe de onde a pessoa parte (restaurante do totem ou bairro no celular),
     que horas são e por qual canal ela está (totem ou celular)."""
@@ -387,6 +391,8 @@ class Ferramentas:
             info["cashback_percentual"] = CASHBACK[r["id"]]["percentual"]
         if aberto:
             info["grupos_na_fila"], info["espera_estimada_min"] = self._fila_agora(r)
+        else:
+            info["abre"] = self._proxima_abertura(r)  # fechado agora: quando abre
         return info
 
     def _promo_vale_hoje(self, p):
@@ -507,6 +513,11 @@ class Ferramentas:
             achados.sort(key=lambda r: -sum(w in _normalizar(r["descricao"] + " " + (r.get("sobre") or "")) for w in palavras))
         # O ambiente da lista fechada vem antes da semelhança: embeddings confundem "tranquilo" com "animado".
         achados.sort(key=lambda r: -len(set(ambiente) & set(r.get("ambiente") or [])))  # sort estável: mantém o resto da ordem
+        if not achados and apenas_abertos:  # nada aberto: mostra quem atende, fechado agora, e quando abre
+            fechados = self.buscar_restaurantes(culinaria or QUALQUER, bairro or QUALQUER, preco_maximo, False, comodidades,
+                                                ambiente, pedido, beneficio or QUALQUER, modo, tempo_maximo_min)
+            if fechados and "nome" in fechados[0]:
+                return [{"aviso": AVISO_FECHADOS}] + fechados
         return [{**self._resumo(r), "sobre": r.get("sobre") or "", "ambiente": r.get("ambiente") or [], "tempo_min": minutos[r["id"]], "modo": modo,
                  "fonte_do_tempo": fonte} | ({"ordem": "semelhança com o pedido" if notas else "palavras do pedido"} if pedido else {})
                 for r in achados[:5]] or [{"aviso": "nenhum restaurante encontrado com esses filtros"}]
@@ -576,13 +587,14 @@ class Ferramentas:
         if not achados and apenas_abertos:  # nada aberto: mostra quem tem, fechado agora, e quando abre
             fechados = self.buscar_prato(termos, tag, False, modo, tempo_maximo_min)
             if fechados and "prato" in fechados[0]:
-                return [{"aviso": "nenhum restaurante ABERTO AGORA tem isso; estes têm, mas estão fechados agora"}] + fechados
+                return [{"aviso": AVISO_FECHADOS}] + fechados
         return [{"restaurante": r["nome"], "prato": p["nome"], "preco_reais": round(float(p["preco"]), 2),
                  "descricao": p.get("descricao") or "", "ingredientes": p.get("ingredientes") or [], "tags": p["tags"],
                  "calorias_estimadas_kcal": p.get("calorias_estimadas"), "culinaria": r["culinaria"], "bairro": r["bairro"],
                  "distancia_m": _distancia_m(self.origem, r), "tempo_min": minutos[r["id"]], "modo": modo,
                  "fonte_do_tempo": fonte, "busca": "semelhança" if notas else "palavra-chave",
-                 "aberto_agora": self._aberto(r)} | ({} if self._aberto(r) else {"abre": self._proxima_abertura(r)})
+                 "aberto_agora": self._aberto(r), "aceita_reserva": r["aceita_reserva"]}
+                | ({} if self._aberto(r) else {"abre": self._proxima_abertura(r)})
                 for r, p in achados] or [{"aviso": f"nenhum restaurante {'aberto ' if apenas_abertos else ''}tem isso no cardápio"}]
 
     def ver_restaurante(self, restaurante: str = "") -> dict:
