@@ -1,0 +1,410 @@
+"""App iFood Comer Fora (protótipo do case). Rode com: streamlit run app.py
+
+Três telas, seguindo a jornada do cliente:
+- Celular (antes de sair): agente de IA que ajuda a escolher aonde ir (clima, distância, espera, promoções),
+  manda a rota e reserva ou entra na fila remota.
+- Totem (na chegada): botões, sem IA. Confirma reserva, entra na fila, ativa promoções e mostra o Cashback (Giftback) do restaurante.
+- Painel do restaurante: o que celular e totem gravaram, o Copiloto e o cardápio por foto.
+"""
+
+import os
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+import pandas as pd
+import streamlit as st
+from sqlalchemy import text
+from streamlit_js_eval import get_geolocation
+
+import agente
+import cardapio
+import clima
+import copiloto
+from ferramentas import (CATALOGO, DIAS, PASTA as PASTA_DADOS, RESTAURANTES, Ferramentas, conectar_banco,
+                         origem_da_localizacao, origem_do_bairro, promocoes_do_copiloto)
+
+st.set_page_config(page_title="iFood Comer Fora", page_icon="🍽️", layout="centered")
+FUSO = ZoneInfo("America/Sao_Paulo")
+
+
+def config(nome, padrao=None):
+    """Lê de .streamlit/secrets.toml (ou dos Secrets do Streamlit Cloud) ou de variável de ambiente."""
+    try:
+        if nome in st.secrets:
+            return st.secrets[nome]
+    except Exception:
+        pass
+    return os.environ.get(nome, padrao)
+
+
+@st.cache_resource
+def banco():
+    return conectar_banco(config("DATABASE_URL"))
+
+
+# ----------------------------------------------------------------- barra lateral
+
+DEMO = [r for r in CATALOGO["restaurantes"] if r["destaque_demo"]]
+COM_TOTEM = DEMO + [r for r in CATALOGO["restaurantes"] if r["tem_totem"] and not r["destaque_demo"]]
+
+BAIRROS = sorted({r["bairro"] for r in CATALOGO["restaurantes"]})
+
+with st.sidebar:
+    tela = st.radio("Tela", ["📱 Celular (antes de sair)", "🏪 Totem (na chegada)", "📊 Painel do restaurante"])
+    if tela.startswith("📱"):
+        usar_local = st.toggle("📍 Usar minha localização", help="O navegador pede permissão. A localização vale só para "
+                               "esta conversa e não é gravada no banco. Sem permissão, usa o bairro abaixo.")
+        bairro = st.selectbox("Se não, você está em" if usar_local else "Você está em", BAIRROS, index=BAIRROS.index("Pinheiros"))
+    else:
+        totem_id = st.selectbox("Restaurante", [r["id"] for r in COM_TOTEM],
+                                format_func=lambda i: f"{RESTAURANTES[i]['nome']} · {RESTAURANTES[i]['culinaria']}")
+    simular = st.toggle("Simular data e hora", help="Útil para demonstrar fora do horário de funcionamento.")
+    agora = datetime.now(FUSO).replace(second=0, microsecond=0)
+    if simular:
+        data = st.date_input("Data", agora.date(), format="DD/MM/YYYY")
+        hora = st.time_input("Hora", agora.replace(hour=20, minute=0).time())
+        agora = datetime.combine(data, hora, tzinfo=FUSO)
+    if tela.startswith("📱"):
+        modo_clima = st.selectbox("Clima", ["Real (Open-Meteo)", "Simular chuva", "Simular calor"])
+    st.caption("Dados 100% fictícios, criados para o case. Nenhum dado real do iFood ou de pessoas.")
+
+
+# ----------------------------------------------------------------- comum
+
+def mostrar(resultado, sucesso):
+    """Mostra o resultado de uma função de ferramentas.py."""
+    if resultado.get("ok"):
+        st.success(sucesso.format(**resultado))
+    else:
+        st.error(resultado.get("erro") or resultado.get("motivo"))
+
+
+def telefone_com_consentimento(chave, rotulo="Telefone (opcional)"):
+    telefone = st.text_input(rotulo, key=f"tel_{chave}", placeholder="(11) 90000-0000")
+    ok = st.checkbox("Autorizo usar meu telefone para avisar a vez e guardar cupons e Cashback", key=f"lgpd_{chave}")
+    return telefone if telefone and ok else ""
+
+
+def novo_atendimento(chave, criar):
+    """Recria o atendimento quando muda o contexto (tela, lugar, horário ou clima)."""
+    if st.session_state.get("contexto") != chave:
+        st.session_state.contexto = chave
+        st.session_state.ferramentas = criar()
+        st.session_state.modo = "inicio"
+        st.session_state.pop("conversa", None)
+    return st.session_state.ferramentas
+
+
+# ----------------------------------------------------------------- celular: antes de sair (único lugar com o agente)
+
+def clima_simulado_ou_real(origem):
+    if modo_clima == "Simular chuva":
+        return {"temperatura_c": 19, "chovendo": True}
+    if modo_clima == "Simular calor":
+        return {"temperatura_c": 31, "chovendo": False}
+    return clima.clima_agora(origem["lat"], origem["lng"])  # None se a API falhar
+
+
+def origem_do_celular():
+    """De onde a pessoa sai: a localização do navegador (se ela permitir) ou o bairro escolhido. Nada disso vai para o banco."""
+    if usar_local:
+        local = get_geolocation(component_key="localizacao")  # None enquanto o navegador não responde
+        if local and "coords" in local:
+            origem = origem_da_localizacao(local["coords"]["latitude"], local["coords"]["longitude"])
+            if origem:
+                return origem, None
+            return origem_do_bairro(bairro), f"Você parece estar fora da área do piloto. Usando {bairro}."
+        if local and "error" in local:
+            return origem_do_bairro(bairro), f"Sem permissão de localização. Usando {bairro}."
+        return origem_do_bairro(bairro), "Aguardando a permissão de localização do navegador..."
+    return origem_do_bairro(bairro), None
+
+
+def tela_celular():
+    origem, aviso_local = origem_do_celular()
+    f = novo_atendimento(("celular", origem["lat"], origem["lng"], agora.isoformat() if simular else "agora", modo_clima),
+                         lambda: Ferramentas(origem, agora, banco(), clima_simulado_ou_real(origem), canal="celular",
+                                             chave_rotas=config("ORS_API_KEY", ""), chave_gemini=config("GEMINI_API_KEY")))
+    st.title("📱 Onde comer hoje?")
+    onde = f"perto de você ({origem['bairro']})" if origem["id"] is None and "localização" in origem["nome"] else f"você está em {bairro}"
+    st.caption(f"iFood Comer Fora · {onde} · {agora.strftime('%d/%m %H:%M')} · {clima.descrever(f.clima)}")
+    if aviso_local:
+        st.caption("📍 " + aviso_local)
+    chave = config("GEMINI_API_KEY")
+    if not chave:
+        st.error("Falta a chave do Gemini (GEMINI_API_KEY nos Secrets).")
+        return
+    if "conversa" not in st.session_state:
+        st.session_state.conversa = agente.criar_conversa(chave, config("GEMINI_MODEL", "gemini-3.5-flash-lite"), f)
+        st.session_state.mensagens = [{"papel": "assistant", "texto":
+            "Oi! Me conta o que você quer, do seu jeito. Ex.: \"algo baiano perto, sem muita fila\" "
+            "ou \"um lugar tranquilo com wi-fi para trabalhar\". Eu vejo distância, clima, espera e promoções, "
+            "te mando a rota e já guardo seu lugar na fila ou reservo."}]
+    for m in st.session_state.mensagens:
+        with st.chat_message(m["papel"]):
+            st.markdown(m["texto"])
+            if m.get("ferramentas"):
+                st.caption("🔎 Consultou: " + ", ".join(m["ferramentas"]))
+    pergunta = st.chat_input("Escreva aqui...")
+    if pergunta:
+        st.session_state.mensagens.append({"papel": "user", "texto": pergunta})
+        with st.spinner("Consultando..."):
+            try:
+                resposta, usadas = agente.perguntar(st.session_state.conversa, pergunta, f)
+            except Exception as erro:  # limite do plano grátis, rede, chave inválida...
+                resposta, usadas = f"Tive um problema para responder agora. Tente de novo em instantes. ({type(erro).__name__})", []
+        st.session_state.mensagens.append({"papel": "assistant", "texto": resposta, "ferramentas": usadas})
+        st.rerun()
+    if f.pendente:  # o agente pediu para gravar: só grava se a pessoa tocar em Confirmar
+        with st.container(border=True):
+            st.markdown(f"**Confirma?** {f.pendente['descricao']}")
+            sim, nao = st.columns(2)
+            if sim.button("✅ Confirmar", type="primary", width="stretch"):
+                st.session_state.mensagens.append({"papel": "assistant", "texto": resultado_em_texto(f.confirmar_pendente())})
+                st.rerun()
+            if nao.button("Cancelar", width="stretch"):
+                f.pendente = None
+                st.session_state.mensagens.append({"papel": "assistant", "texto": "Cancelado. Nada foi gravado."})
+                st.rerun()
+    if f.registro:
+        st.success("Feito nesta conversa: " + " · ".join(f.registro))
+
+
+def resultado_em_texto(res):
+    if not res.get("ok"):
+        return "Não deu certo: " + str(res.get("erro") or res.get("motivo"))
+    if "senha" in res:
+        return f"Pronto! Você está na fila de {res['restaurante']}: senha {res['senha']}, posição {res['posicao']}, espera de uns {res['espera_estimada_min']} min."
+    if "codigo" in res:
+        return f"Reserva {res['codigo']} confirmada em {res['restaurante']}, {res['data']} às {res['hora']}, {res['pessoas']} pessoas."
+    return f"Cupom {res['cupom']} guardado no seu telefone ({res['titulo']}). " + " ".join(res.get("condicoes", []))
+
+
+# ----------------------------------------------------------------- totem: na chegada (botões, sem IA)
+# O totem é do restaurante: não recomenda outros lugares, só atende quem chegou.
+
+def tela_totem():
+    r = RESTAURANTES[totem_id]
+    f = novo_atendimento(("totem", totem_id, agora.isoformat() if simular else "agora"),
+                         lambda: Ferramentas(r, agora, banco(), canal="totem"))
+    st.title(f"🍽️ {r['nome']}")
+    info = f.ver_restaurante()
+    if info["aberto_agora"]:
+        st.caption(f"Bem-vindo! · {agora.strftime('%d/%m %H:%M')} · "
+                   f"**Espera agora: {info['espera_estimada_min']} min** ({info['grupos_na_fila']} grupos)")
+    else:
+        st.caption(f"Bem-vindo! · {agora.strftime('%d/%m %H:%M')} · **Fechado agora**")
+    if info["sobre"] or info["comodidades"]:
+        with st.expander("ℹ️ Sobre a casa"):
+            st.write(info["sobre"])
+            if info["comodidades"]:
+                st.markdown("**O que você pode aproveitar:** " + " · ".join(info["comodidades"]))
+
+    modo = st.session_state.modo
+    if modo != "inicio" and st.button("← Voltar"):
+        st.session_state.modo = "inicio"
+        st.rerun()
+
+    if modo == "inicio":
+        botoes = [("🕒 Entrar na fila", "fila"), ("🏷️ Promoções e Cashback", "promocoes")]
+        if r["aceita_reserva"]:  # nem todo restaurante aceita reserva: sem reserva, o totem só mostra fila e promoções
+            botoes.insert(0, ("📅 Tenho reserva", "reserva"))
+        for coluna, (rotulo, destino) in zip(st.columns(len(botoes)), botoes):
+            if coluna.button(rotulo, width="stretch", type="primary" if destino == "fila" else "secondary"):
+                st.session_state.modo = destino
+                st.rerun()
+    elif modo == "reserva":
+        with st.form("chegada"):
+            busca = st.text_input("Código da reserva (RES-XXXX) ou telefone")
+            if st.form_submit_button("Confirmar chegada", type="primary"):
+                mostrar(f.confirmar_chegada(busca), "Bem-vindo, {nome}! Reserva {codigo} das {hora} para {pessoas} pessoas confirmada.")
+    elif modo == "fila":
+        with st.form("fila"):
+            nome = st.text_input("Nome para chamar")
+            pessoas = st.number_input("Quantas pessoas?", 1, 20, 2)
+            telefone = telefone_com_consentimento("fila", "Telefone: avisamos quando a mesa estiver pronta (opcional)")
+            if st.form_submit_button("Entrar na fila", type="primary"):
+                res = f.entrar_na_fila(nome or "Cliente", pessoas, telefone)
+                mostrar(res, "Pronto! Senha {senha}, posição {posicao}, espera de uns {espera_estimada_min} min.")
+                if res.get("ok") and not telefone:
+                    st.info("Sem telefone, fique de olho no painel da entrada. Com telefone, avisamos você e guardamos seu Cashback.")
+                for p in res.get("promocoes_exclusivas_do_totem", []):
+                    st.info(f"Presente do totem: {p['titulo']}. Ative em Promoções e Cashback.")
+    elif modo == "promocoes":
+        telefone = telefone_com_consentimento("promo", "Seu telefone (para guardar cupons e ver seu Cashback)")
+        if telefone:
+            gb = f.ver_giftback(telefone)
+            st.info(f"Seu Cashback aqui: R$ {gb['saldo_reais']:.2f}. {gb['programa']}")
+        promos = [p for p in f.ver_promocoes() if p.get("valida")]
+        if not promos:
+            st.info("Nenhuma promoção válida agora.")
+        for p in promos:
+            with st.container(border=True):
+                st.markdown(f"**{p['titulo']}**" + (" · exclusiva do totem" if p["exclusiva_do_totem"] else ""))
+                if p["beneficio"]:
+                    st.caption(p["beneficio"])
+                st.caption("; ".join(p["regras"]))
+                if st.button("Ativar no meu telefone", key=p["codigo"], disabled=not telefone):
+                    res = f.ativar_promocao(p["codigo"], telefone)
+                    mostrar(res, "Cupom {cupom} guardado no seu telefone.")
+                    for condicao in res.get("condicoes", []):
+                        st.info(condicao)
+
+    if f.registro:
+        st.caption("Gravado neste atendimento: " + " · ".join(f.registro))
+
+
+# ----------------------------------------------------------------- painel do restaurante
+
+def tela_painel():
+    r = RESTAURANTES[totem_id]
+    st.title(f"📊 Painel · {r['nome']}")
+    operacao, aba_copiloto, aba_cardapio = st.tabs(["Operação", "Copiloto", "Cardápio por foto (IA)"])
+    with operacao:
+        tela_operacao(r)
+    with aba_copiloto:
+        tela_copiloto(r)
+    with aba_cardapio:
+        tela_cardapio(r)
+
+
+def tela_operacao(r):
+    st.caption("O que o celular e o totem gravaram no banco. Atualiza a cada clique.")
+    with banco().connect() as c:
+        fila = pd.read_sql(text("select id as senha, nome_chamada as nome, pessoas, telefone, status, espera_estimada_min, "
+                                "criado_em, origem from fila_entradas where restaurante_id = :r order by criado_em"), c, params={"r": r["id"]})
+        reservas = pd.read_sql(text("select s.data, s.hora, v.pessoas, v.codigo, v.status, v.origem, u.nome, u.telefone "
+                                    "from reservas v join reserva_slots s on s.id = v.slot_id left join usuarios u on u.id = v.usuario_id "
+                                    "where v.restaurante_id = :r order by s.data, s.hora"), c, params={"r": r["id"]})
+        ativacoes = pd.read_sql(text("select p.titulo, a.codigo_cupom, a.status, a.criado_em, a.origem "
+                                     "from promocao_ativacoes a join promocoes p on p.id = a.promocao_id "
+                                     "where p.restaurante_id = :r order by a.criado_em"), c, params={"r": r["id"]})
+
+    aguardando = fila[fila.status == "aguardando"]
+    do_totem = fila[fila.origem == "totem"]
+    com_telefone = do_totem.telefone.notna().sum()
+    a, e, b, c_, d = st.columns(5)
+    a.metric("Na fila agora", len(aguardando))
+    e.metric("Fila remota", int((fila.origem == "celular").sum()), help="Entradas na fila feitas pelo celular, antes de sair de casa.")
+    b.metric("Reservas", len(reservas))
+    c_.metric("Promoções ativadas", len(ativacoes))
+    d.metric("Telefones captados", f"{com_telefone}/{len(do_totem)}",
+             help="Entradas na fila pelo totem em que o cliente deixou o telefone. Telefone = canal para CRM e Giftback.")
+
+    st.subheader("Fila")
+    if st.button("Chamar próximo", disabled=aguardando.empty):
+        with banco().begin() as c:
+            c.execute(text("update fila_entradas set status = 'chamado' where id = :id"), {"id": aguardando.iloc[0].senha})
+        st.rerun()
+    st.dataframe(aguardando, hide_index=True, width="stretch")
+    st.subheader("Reservas")
+    st.dataframe(reservas, hide_index=True, width="stretch")
+    st.subheader("Promoções ativadas")
+    st.dataframe(ativacoes, hide_index=True, width="stretch")
+
+
+def tela_copiloto(r):
+    st.caption("O copiloto lê o histórico de fila, acha os horários vazios e sugere uma promoção para eles. "
+               "Nada vai para o totem sem a sua aprovação.")
+    st.markdown("**Grupos na fila em média, por hora**")
+    st.bar_chart(pd.Series(copiloto.movimento_por_hora(r["id"]), name="grupos"), height=200)
+    vazios, pico = copiloto.horarios_vazios(r["id"])
+    st.markdown(f"**Horários vazios** (até 1/4 do pico de {pico} grupos)")
+    st.dataframe(pd.DataFrame(vazios).rename(columns={"grupos_medios": "grupos em média"}), hide_index=True, width="stretch")
+
+    proposta = copiloto.sugerir(banco(), r["id"])
+    if proposta:
+        with st.container(border=True):
+            st.markdown("**Sugestão para o horário mais vazio**")
+            st.caption("Por quê: " + proposta.justificativa)
+            tipo = st.radio("Oferta", ["Cortesia de um prato", "Desconto"], horizontal=True, key=f"tipo_{r['id']}")
+            if tipo == "Desconto":
+                proposta.tipo, proposta.item_cortesia = "desconto_percentual", ""
+                proposta.valor = st.slider("Desconto (%)", 5, copiloto.DESCONTO_MAXIMO, 15, step=5, key=f"desc_{r['id']}")
+                proposta.titulo = f"{proposta.valor}% off {proposta.titulo.split(' de cortesia ')[-1]}"
+            else:
+                nomes = [p["nome"] for p in copiloto.pratos(banco(), r["id"])]
+                proposta.item_cortesia = st.selectbox("Prato de cortesia", nomes, key=f"prato_{r['id']}")
+                proposta.titulo = f"{proposta.item_cortesia} de cortesia {proposta.titulo.split(' de cortesia ')[-1]}"[:60]
+            proposta.titulo = st.text_input("Título que o cliente vê", proposta.titulo, max_chars=60, key=f"tit_{r['id']}_{proposta.titulo}")
+            st.markdown(f"{', '.join(DIAS[d - 1] for d in proposta.dias_semana)} · {proposta.hora_inicio}-{proposta.hora_fim} · "
+                        f"válida por {proposta.validade_dias} dias")
+            st.caption("Regras para o cliente: " + "; ".join(copiloto.regras_em_texto(proposta)))
+            problemas = copiloto.conferir(banco(), proposta, r["id"])
+            for problema in problemas:
+                st.warning("Não pode aprovar: " + problema)
+            if st.button("Aprovar e publicar no totem", disabled=bool(problemas), type="primary"):
+                codigo = copiloto.publicar(banco(), proposta, r["id"], agora)
+                st.toast(f"Publicada! Código {codigo}. O totem já oferece.")
+                st.rerun()
+    else:
+        st.info("Nenhum horário vazio no histórico deste restaurante.")
+
+    st.markdown("**Promoções criadas pelo copiloto**")
+    criadas = [p for p in promocoes_do_copiloto(banco()) if p["restaurante_id"] == r["id"]]
+    if not criadas:
+        st.caption("Nenhuma ainda.")
+        return
+    with banco().connect() as c:
+        usos = dict(c.execute(text("select promocao_id, count(*) from promocao_ativacoes group by promocao_id")).all())
+    st.dataframe(pd.DataFrame([{"título": p["titulo"], "código": p["codigo"], "válida até": p["valido_ate"],
+                                "ativa": p["ativa"], "clientes que ativaram": usos.get(p["id"], 0)} for p in criadas]),
+                 hide_index=True, width="stretch")
+    ativas = {p["id"]: p["titulo"] for p in criadas if p["ativa"]}
+    if ativas:
+        escolhida = st.selectbox("Desativar promoção", list(ativas), format_func=ativas.get)
+        if st.button("Desativar"):
+            copiloto.desativar(banco(), escolhida)
+            st.rerun()
+
+
+def tela_cardapio(r):
+    st.caption("Fotografe o cardápio de papel: a IA lê pratos, preços e categorias, você confere e salva. "
+               "O cardápio salvo substitui o atual no totem.")
+    chave = config("GEMINI_API_KEY")
+    foto = st.file_uploader("Foto do cardápio", type=["jpg", "jpeg", "png"])
+    usar_exemplo = st.checkbox("Usar o cardápio de exemplo (Varanda Rio Vermelho)")
+    if usar_exemplo:
+        imagem, tipo = (PASTA_DADOS / "cardapio_exemplo.jpg").read_bytes(), "image/jpeg"
+    elif foto:
+        imagem, tipo = foto.getvalue(), foto.type
+    else:
+        imagem = None
+    if imagem:
+        st.image(imagem, width=260)
+    chave_lidos = f"cardapio_{r['id']}"
+    if st.button("✨ Ler cardápio com IA", disabled=not (imagem and chave), type="primary"):
+        with st.spinner("Lendo a foto..."):
+            try:
+                st.session_state[chave_lidos] = cardapio.ler_foto(chave, config("GEMINI_MODEL", "gemini-3.5-flash-lite"), imagem, tipo)
+            except Exception as erro:
+                st.error(f"Não consegui ler agora. Tente de novo em 1 minuto. ({type(erro).__name__})")
+    if not chave:
+        st.caption("Falta a chave do Gemini para ler fotos.")
+
+    if chave_lidos in st.session_state:
+        st.markdown("**Confira e corrija antes de salvar**")
+        tabela = st.data_editor(
+            pd.DataFrame(st.session_state[chave_lidos], columns=["nome", "preco", "categoria", "descricao",
+                                                               "ingredientes", "calorias_estimadas", "tags"]),
+            num_rows="dynamic", hide_index=True, width="stretch",
+            column_config={"preco": st.column_config.NumberColumn("preço (R$)", format="%.2f"),
+                           "categoria": st.column_config.SelectboxColumn(options=cardapio.CATEGORIAS),
+                           "calorias_estimadas": st.column_config.NumberColumn("kcal (se o cardápio trouxer)", format="%d")})
+        pratos = tabela.astype(object).where(pd.notna(tabela), None).to_dict("records")  # célula vazia -> None
+        problemas = cardapio.conferir(pratos)
+        for problema in problemas:
+            st.warning(problema)
+        if st.button(f"Salvar {len(pratos)} pratos no cardápio de {r['nome']}", disabled=bool(problemas)):
+            cardapio.salvar(banco(), r["id"], pratos, chave)
+            del st.session_state[chave_lidos]
+            st.toast("Cardápio salvo. O totem já mostra os pratos novos.")
+            st.rerun()
+
+
+if tela.startswith("📱"):
+    tela_celular()
+elif tela.startswith("🏪"):
+    tela_totem()
+else:
+    tela_painel()

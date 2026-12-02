@@ -1,0 +1,722 @@
+"""Funções do Comer Fora, usadas pelos botões do totem, pelo agente do celular e pelo painel.
+
+O modelo (Gemini) NÃO responde de cabeça: ele só pode chamar os métodos públicos
+da classe Ferramentas. Cada método devolve dados do catálogo (JSON) ou grava uma
+ação no banco (fila, reserva, ativação de promoção).
+
+- Catálogo (restaurantes, pratos, horários, promoções...): dados/comer_fora.json
+- Ações e usuários: banco SQL. Local = SQLite (dados/comer_fora.sqlite).
+  Publicado = Supabase (Postgres), via a variável DATABASE_URL.
+"""
+
+import json
+import math
+import os
+import unicodedata
+import uuid
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Literal
+
+from sqlalchemy import create_engine, text
+
+import agente
+import rotas
+import semantica
+
+PASTA = Path(__file__).parent / "dados"
+CATALOGO = json.loads((PASTA / "comer_fora.json").read_text(encoding="utf-8"))
+RESTAURANTES = {r["id"]: r for r in CATALOGO["restaurantes"]}
+DIAS = ["seg", "ter", "qua", "qui", "sex", "sáb", "dom"]
+
+# Os mesmos tipos de benefício que o app do Comer Fora usa como filtro. "cashback" e "reserva" vêm do
+# restaurante (programa de Giftback e aceita_reserva); os outros vêm das promoções (campo "beneficio").
+BENEFICIOS = {
+    "leve_2_pague_1": "Leve 2, pague 1",
+    "cortesia": "Ganhe Cortesia",
+    "cortesia_doce": "Ganhe Cortesia (Doce Grátis)",
+    "cortesia_entrada": "Ganhe Cortesia (Entrada Grátis)",
+    "cortesia_bebida": "Ganhe Cortesia (Bebida Grátis)",
+    "desconto_no_local": "Desconto no Local",
+    "junte_selos": "Junte selos",
+    "reserva": "Reservas de mesa",
+    "cashback": "Cashback",
+}
+CASHBACK = {g["restaurante_id"]: g for g in CATALOGO["giftback_programas"]}
+
+# Listas fechadas para o modelo: viram "enum" no esquema que o Gemini recebe, então ele só escolhe opções que existem.
+# "qualquer" = sem filtro (o Gemini não aceita opção vazia). Culinárias e bairros saem do próprio catálogo.
+QUALQUER = "qualquer"
+Culinaria = Literal[(QUALQUER,) + tuple(sorted({r["culinaria"] for r in CATALOGO["restaurantes"]}))]
+Bairro = Literal[(QUALQUER,) + tuple(sorted({r["bairro"] for r in CATALOGO["restaurantes"]}))]
+# "O que você pode aproveitar": comodidades físicas que o restaurante cadastra (campo "comodidades" do catálogo).
+COMODIDADES = {
+    "estacionamento_gratuito": "Estacionamento gratuito", "estacionamento_pago": "Estacionamento pago (valet)",
+    "acessibilidade": "Acessibilidade", "familiar": "Familiar", "cadeirinha_infantil": "Cadeirinha infantil",
+    "espaco_kids": "Espaço kids", "wifi": "Wi-fi", "aceita_vr": "Aceita VR", "area_externa": "Área externa/terraço",
+    "pet_friendly": "Aceita pets", "musica_ao_vivo": "Música ao vivo",
+}
+Comodidade = Literal[tuple(COMODIDADES)]
+# Ambiente de cada casa (tirado do texto "sobre"). Ordena, não corta: o mais parecido vem primeiro.
+Ambiente = Literal["tranquilo", "animado", "intimista", "bom_para_trabalhar", "bom_para_grupos", "rapido"]
+Beneficio = Literal[(QUALQUER,) + tuple(BENEFICIOS)]
+Tag = Literal[QUALQUER, "vegetariano", "vegano", "sem_gluten", "sem_lactose",
+              "leve", "refrescante", "picante", "gelado", "reforcado", "doce", "para_dividir"]
+Modo = Literal["a_pe", "carro", "bicicleta"]
+
+
+def _opcao(valor, tipo, nome):
+    """Confere um valor de lista fechada. Devolve (valor ou "" se for 'qualquer', erro ou None)."""
+    valor = valor or QUALQUER
+    if valor not in tipo.__args__:
+        return "", f"{nome} '{valor}' não existe. Opções: {', '.join(v for v in tipo.__args__ if v != QUALQUER)}"
+    return ("" if valor == QUALQUER else valor), None
+
+
+def conectar_banco(url=None):
+    url = url or os.environ.get("DATABASE_URL") or f"sqlite:///{PASTA / 'comer_fora.sqlite'}"
+    return create_engine(url, pool_pre_ping=True)
+
+
+def promocoes_do_copiloto(banco):
+    """Promoções criadas pelo copiloto do restaurante e aprovadas pelo dono (ficam no banco, id 'cp...')."""
+    def lista(valor):  # Postgres devolve lista; SQLite guarda texto JSON
+        return json.loads(valor) if isinstance(valor, str) else list(valor or [])
+    with banco.connect() as c:
+        linhas = c.execute(text("select * from promocoes where id like 'cp%'")).mappings().all()
+    return [{**l, "beneficio": l.get("beneficio") or ("desconto_no_local" if l["tipo"].startswith("desconto") else "cortesia"),
+             "ativa": bool(l["ativa"]), "valor": float(l["valor"] or 0), "conta_minima": float(l["conta_minima"] or 0),
+             "dias_semana": [int(d) for d in lista(l["dias_semana"])], "regras": lista(l["regras"]), "itens": lista(l.get("itens")),
+             "valido_de": str(l["valido_de"]), "valido_ate": str(l["valido_ate"])} for l in linhas]
+
+
+def pratos_do_restaurante(banco, restaurante_id):
+    """Cardápio importado por foto (no banco, id 'fp...') se existir; senão, o do catálogo."""
+    with banco.connect() as c:
+        linhas = c.execute(text("select * from pratos where id like 'fp%' and restaurante_id = :r"), {"r": restaurante_id}).mappings().all()
+    if linhas:
+        return [_prato_do_banco(l) for l in linhas]
+    return [p for p in CATALOGO["pratos"] if p["restaurante_id"] == restaurante_id]
+
+
+def _prato_do_banco(linha):
+    def lista(valor):  # Postgres devolve lista; SQLite guarda texto JSON
+        return json.loads(valor) if isinstance(valor, str) else list(valor or [])
+    return {**linha, "preco": float(linha["preco"]), "tags": lista(linha["tags"]), "ingredientes": lista(linha.get("ingredientes")),
+            "embedding": json.loads(linha["embedding"]) if linha.get("embedding") else None}
+
+
+def todos_os_pratos(banco):
+    """{restaurante_id: pratos} de todos os restaurantes, com uma consulta só ao banco (para buscar_prato)."""
+    with banco.connect() as c:
+        linhas = c.execute(text("select * from pratos where id like 'fp%'")).mappings().all()
+    por_foto = {}
+    for l in linhas:
+        por_foto.setdefault(l["restaurante_id"], []).append(_prato_do_banco(l))
+    cardapios = {}
+    for p in CATALOGO["pratos"]:
+        cardapios.setdefault(p["restaurante_id"], []).append(p)
+    return {**cardapios, **por_foto}  # o cardápio por foto substitui o do catálogo
+
+
+# ----------------------------------------------------------------- utilidades
+
+def _normalizar(texto):
+    """'Varanda Rio Vermelho' -> 'varanda rio vermelho'; 'Baião' -> 'baiao' (para comparar sem acento e maiúscula)."""
+    texto = unicodedata.normalize("NFKD", str(texto or "")).encode("ascii", "ignore").decode()
+    return texto.lower().strip()
+
+
+def _digitos(telefone):
+    return "".join(c for c in str(telefone or "") if c.isdigit())[-11:]
+
+
+def _distancia_m(a, b):
+    """Distância em linha reta (metros) entre dois restaurantes."""
+    lat1, lng1, lat2, lng2 = map(math.radians, [a["lat"], a["lng"], b["lat"], b["lng"]])
+    h = math.sin((lat2 - lat1) / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin((lng2 - lng1) / 2) ** 2
+    return int(6371000 * 2 * math.asin(math.sqrt(h)))
+
+
+def _minutos(hhmm):
+    h, m = hhmm.split(":")
+    return int(h) * 60 + int(m)
+
+
+def detalhe_do_beneficio(p):
+    """O benefício com valor e condição, como o app mostra: 'Desconto no Local: R$ 40 a partir de R$ 500 de consumo'."""
+    rotulo = BENEFICIOS.get(p.get("beneficio"), "Promoção")
+    if p.get("beneficio") == "desconto_no_local":
+        if p["tipo"] == "desconto_percentual":
+            texto = f"{p['valor']:.0f}% de desconto"
+        else:
+            texto = f"R$ {p['valor']:.0f} de desconto"
+        if p.get("conta_minima"):
+            texto += f" a partir de R$ {p['conta_minima']:.0f} de consumo"
+        texto = f"{rotulo}: {texto}"
+    else:
+        texto = p["titulo"] if p["titulo"].lower().startswith(rotulo.lower()) else f"{rotulo}: {p['titulo']}"
+    if p.get("hora_inicio"):
+        texto += f" (só das {p['hora_inicio']} às {p['hora_fim']})"
+    if p.get("itens"):
+        texto += f" (só produtos selecionados: {', '.join(p['itens'])})"
+    return texto
+
+
+def promocao_valida(promo, agora, pessoas=None):
+    """Devolve (True, '') se a promoção vale agora, ou (False, motivo)."""
+    hoje = agora.date().isoformat()
+    if hoje < promo["valido_de"]:
+        return False, f"só começa em {promo['valido_de']}"
+    if hoje > promo["valido_ate"]:
+        return False, f"encerrada em {promo['valido_ate']}"
+    if not promo["ativa"]:
+        return False, "promoção desativada pelo restaurante"
+    if agora.isoweekday() not in promo["dias_semana"]:
+        return False, "não vale neste dia da semana"
+    if promo["hora_inicio"] and not (_minutos(promo["hora_inicio"]) <= _minutos(agora.strftime("%H:%M")) < _minutos(promo["hora_fim"])):
+        return False, f"só vale das {promo['hora_inicio']} às {promo['hora_fim']}"
+    if pessoas and pessoas < (promo["pessoas_min"] or 1):
+        return False, f"exige no mínimo {promo['pessoas_min']} pessoas"
+    return True, ""
+
+
+# ----------------------------------------------------------------- ferramentas
+
+class Ferramentas:
+    """Um objeto por atendimento: sabe de onde a pessoa parte (restaurante do totem ou bairro no celular),
+    que horas são e por qual canal ela está (totem ou celular)."""
+
+    def __init__(self, origem, agora, banco, clima=None, canal="totem", chave_rotas="", chave_gemini=None):
+        self.origem = origem  # um restaurante (totem) ou um ponto do bairro (celular): precisa de nome, lat e lng
+        self.canal = canal
+        self.chave_rotas = chave_rotas  # OpenRouteService; vazio = estimativa em linha reta
+        self.chave_gemini = chave_gemini  # para a busca por semelhança (embeddings); vazio = só palavras-chave
+        self.agora = agora
+        self.banco = banco
+        self.clima = clima  # de clima.py; vai para o prompt do agente
+        self.registro = []  # ações gravadas nesta conversa (para mostrar na tela)
+        # No celular, quem grava é a pessoa, não o modelo: as funções que gravam só deixam a ação pendente,
+        # e ela só vai para o banco quando a pessoa toca em "Confirmar" na tela (confirmar_pendente).
+        self.pede_confirmacao = canal == "celular"
+        self.pendente = None
+
+    def lista(self):
+        """As funções que o modelo pode chamar."""
+        return [self.buscar_restaurantes, self.buscar_prato, self.ver_restaurante, self.ver_promocoes,
+                self.entrar_na_fila, self.reservar_mesa, self.ativar_promocao]
+
+    # ---------- confirmação na tela (o modelo não vê)
+
+    def _aguardar_confirmacao(self, acao, descricao, **argumentos):
+        self.pendente = {"acao": acao, "descricao": descricao, "argumentos": argumentos}
+        return {"ok": True, "aguardando_confirmacao": True, "resumo": descricao,
+                "mensagem": "Nada foi gravado ainda. A tela mostra um botão Confirmar: peça para a pessoa tocar nele."}
+
+    def confirmar_pendente(self):
+        """Roda a ação pendente de verdade. Só a tela chama isto, quando a pessoa toca em Confirmar."""
+        pendente, self.pendente = self.pendente, None
+        if not pendente:
+            return {"erro": "nada para confirmar"}
+        self.pede_confirmacao = False
+        try:
+            return getattr(self, pendente["acao"])(**pendente["argumentos"])
+        finally:
+            self.pede_confirmacao = True
+
+    # ---------- apoio interno (o modelo não vê)
+
+    def _promocoes(self):
+        return CATALOGO["promocoes"] + promocoes_do_copiloto(self.banco)
+
+    def _achar(self, nome_ou_id):
+        if not nome_ou_id:
+            return self.origem if "culinaria" in self.origem else None
+        alvo = _normalizar(nome_ou_id)
+        for r in CATALOGO["restaurantes"]:
+            if alvo in (_normalizar(r["id"]), _normalizar(r["nome"])):
+                return r
+        for r in CATALOGO["restaurantes"]:
+            if alvo in _normalizar(r["nome"]):
+                return r
+        return None
+
+    def _aberto(self, r):
+        dia, agora_min = self.agora.isoweekday(), _minutos(self.agora.strftime("%H:%M"))
+        ontem = 7 if dia == 1 else dia - 1
+        for h in CATALOGO["horarios"]:
+            if h["restaurante_id"] != r["id"]:
+                continue
+            abre, fecha = _minutos(h["abre"]), _minutos(h["fecha"])
+            if h["dia_semana"] == dia and (abre <= agora_min < fecha or (fecha < abre and agora_min >= abre)):
+                return True
+            if h["dia_semana"] == ontem and fecha < abre and agora_min < fecha:  # passou da meia-noite
+                return True
+        return False
+
+    def _fila_agora(self, r):
+        """Grupos aguardando (banco) e espera estimada (histórico + fila real)."""
+        with self.banco.connect() as c:
+            grupos = c.execute(text("select count(*) from fila_entradas where restaurante_id = :r and status = 'aguardando'"),
+                               {"r": r["id"]}).scalar()
+        hist = next((e["espera_media_min"] for e in CATALOGO["espera_historica"]
+                     if e["restaurante_id"] == r["id"] and e["dia_semana"] == self.agora.isoweekday()
+                     and e["hora"] == self.agora.hour), 0)
+        return grupos, max(hist, grupos * 5)
+
+    def _resumo(self, r):
+        aberto = self._aberto(r)
+        info = {
+            "id": r["id"], "nome": r["nome"], "culinaria": r["culinaria"], "bairro": r["bairro"],
+            "nota": r["nota"], "preco": "$" * r["faixa_preco"], "ticket_medio_reais": r["ticket_medio"],
+            "aberto_agora": aberto, "aceita_reserva": r["aceita_reserva"],
+            "distancia_m": _distancia_m(self.origem, r),
+            "beneficios_hoje": self._beneficios_em_texto(r),
+            "comodidades": [COMODIDADES[c] for c in r.get("comodidades") or []],
+        }
+        if r["id"] in CASHBACK:
+            info["cashback_percentual"] = CASHBACK[r["id"]]["percentual"]
+        if aberto:
+            info["grupos_na_fila"], info["espera_estimada_min"] = self._fila_agora(r)
+        return info
+
+    def _promo_vale_hoje(self, p):
+        hoje = self.agora.date().isoformat()
+        return p["ativa"] and p["valido_de"] <= hoje <= p["valido_ate"] and self.agora.isoweekday() in p["dias_semana"]
+
+    def _beneficios(self, r):
+        """Chaves de BENEFICIOS que o restaurante oferece hoje."""
+        chaves = {p["beneficio"] for p in self._promocoes() if p["restaurante_id"] == r["id"] and self._promo_vale_hoje(p)}
+        if any(c.startswith("cortesia") for c in chaves):
+            chaves.add("cortesia")
+        if r["id"] in CASHBACK:
+            chaves.add("cashback")
+        if r["aceita_reserva"]:
+            chaves.add("reserva")
+        return chaves
+
+    def _beneficios_em_texto(self, r):
+        """Cada benefício de hoje com valor e condição, tirados da base."""
+        textos = [detalhe_do_beneficio(p) for p in self._promocoes()
+                  if p["restaurante_id"] == r["id"] and self._promo_vale_hoje(p) and p["canal"] != "exclusivo_totem"]
+        textos += [detalhe_do_beneficio(p) + " (só no totem do restaurante)" for p in self._promocoes()
+                   if p["restaurante_id"] == r["id"] and self._promo_vale_hoje(p) and p["canal"] == "exclusivo_totem"]
+        if r["id"] in CASHBACK:
+            textos.append(f"Cashback: {CASHBACK[r['id']]['percentual']}% da conta volta como crédito para a próxima visita")
+        if r["aceita_reserva"]:
+            textos.append("Reservas de mesa")
+        return list(dict.fromkeys(textos))
+
+    def _usuario(self, conexao, telefone, nome):
+        """Acha o usuário pelo telefone; se não existir, cadastra (o cliente consentiu)."""
+        if not _digitos(telefone):
+            return None
+        for uid, tel in conexao.execute(text("select id, telefone from usuarios")):
+            if _digitos(tel) == _digitos(telefone):
+                return uid
+        uid = "u" + uuid.uuid4().hex[:7]
+        conexao.execute(text("insert into usuarios (id, nome, telefone, criado_em, ficticio) values (:id, :n, :t, :d, true)"),
+                        {"id": uid, "n": nome, "t": telefone, "d": self.agora.date().isoformat()})
+        return uid
+
+    def _giftback(self, conexao, usuario_id, restaurante_id):
+        if not usuario_id:
+            return 0
+        saldo = conexao.execute(text("select coalesce(sum(valor), 0) from giftback_carteira where usuario_id = :u "
+                                     "and restaurante_id = :r and status = 'disponivel' and expira_em >= :hoje"),
+                                {"u": usuario_id, "r": restaurante_id, "hoje": self.agora.date().isoformat()}).scalar()
+        return round(float(saldo), 2)
+
+    # ---------- o que o modelo pode chamar
+
+    def buscar_restaurantes(self, culinaria: Culinaria = QUALQUER, bairro: Bairro = QUALQUER, preco_maximo: int = 4,
+                            apenas_abertos: bool = True, comodidades: list[Comodidade] = [],
+                            ambiente: list[Ambiente] = [], pedido: str = "",
+                            beneficio: Beneficio = QUALQUER, modo: Modo = "a_pe", tempo_maximo_min: int = 0) -> list:
+        """Busca restaurantes do iFood Comer Fora. Use para qualquer recomendação.
+
+        Args:
+            culinaria: tipo de comida, ex.: Baiana, Nordestina, Japonesa, Pizzaria. "qualquer" = todas. Para um prato específico, use buscar_prato.
+            bairro: bairro de São Paulo, ex.: Pinheiros. "qualquer" = todos (ordenados pela distância de onde a pessoa está).
+            preco_maximo: faixa de preço máxima de 1 ($) a 4 ($$$$).
+            apenas_abertos: True para mostrar só os que estão abertos agora.
+            comodidades: o que o lugar precisa ter (todas): estacionamento_gratuito, estacionamento_pago, acessibilidade,
+                familiar, cadeirinha_infantil, espaco_kids, wifi, aceita_vr, area_externa, pet_friendly, musica_ao_vivo.
+                Lista vazia = sem filtro.
+            ambiente: tranquilo, animado, intimista, bom_para_trabalhar, bom_para_grupos ou rapido. Os lugares com
+                mais desses vêm primeiro (não corta). Lista vazia = sem preferência.
+            pedido: o ambiente ou a ocasião com as palavras da pessoa, ex.: "tranquilo para trabalhar", "romântico",
+                "animado para grupo". Desempata pelos mais parecidos (não corta). Vazio = ordena pela distância.
+            beneficio: só restaurantes com este benefício HOJE: cashback, reserva (aceita reserva de mesa), leve_2_pague_1,
+                cortesia (qualquer cortesia), cortesia_doce, cortesia_entrada, cortesia_bebida, desconto_no_local, junte_selos.
+                "qualquer" = todos.
+            modo: a_pe, carro ou bicicleta, para calcular o tempo até cada restaurante.
+            tempo_maximo_min: só restaurantes a até tantos minutos no modo escolhido. 0 = sem limite.
+        """
+        # A lista fechada orienta o modelo; o código confere de novo, porque nada obriga quem chama a respeitá-la.
+        if modo not in Modo.__args__:
+            return [{"erro": "modo deve ser a_pe, carro ou bicicleta"}]
+        culinaria, e1 = _opcao(culinaria, Culinaria, "culinaria")
+        bairro, e2 = _opcao(bairro, Bairro, "bairro")
+        if isinstance(comodidades, str):
+            comodidades = [comodidades]
+        comodidades = [c for c in comodidades or [] if c != QUALQUER]
+        e3 = next((f"comodidade '{c}' não existe. Opções: {', '.join(COMODIDADES)}" for c in comodidades if c not in COMODIDADES), None)
+        beneficio, e4 = _opcao(beneficio, Beneficio, "beneficio")
+        if isinstance(ambiente, str):
+            ambiente = [ambiente]
+        ambiente = [a for a in ambiente or [] if a in Ambiente.__args__]
+        if e1 or e2 or e3 or e4:
+            return [{"erro": e1 or e2 or e3 or e4}]
+        achados = []
+        for r in CATALOGO["restaurantes"]:
+            if culinaria and _normalizar(culinaria) not in _normalizar(r["culinaria"] + " " + r["descricao"]):
+                continue
+            if bairro and _normalizar(bairro) not in _normalizar(r["bairro"]):
+                continue
+            if r["faixa_preco"] > preco_maximo:
+                continue
+            if not set(comodidades) <= set(r.get("comodidades") or []):  # filtro exato: precisa ter todas
+                continue
+            if beneficio and beneficio not in self._beneficios(r):
+                continue
+            if apenas_abertos and not self._aberto(r):
+                continue
+            achados.append(r)
+        minutos, fonte = self._tempos(modo)
+        if tempo_maximo_min:
+            achados = [r for r in achados if minutos[r["id"]] <= tempo_maximo_min]
+        achados.sort(key=lambda r: (minutos[r["id"]], -r["nota"]))
+        # O pedido livre ("tranquilo para trabalhar") ordena por semelhança com o "sobre" de cada casa; não corta ninguém.
+        notas = semantica.notas(agente.cliente_gemini(self.chave_gemini), pedido,
+                                [semantica.RESTAURANTES.get(r["id"]) for r in achados]) if self.chave_gemini and pedido and achados else None
+        if notas:  # as notas dos lugares ficam próximas (0,65 a 0,73): só 0,0005 por minuto, para a distância só desempatar
+            pontos = {r["id"]: n - 0.0005 * minutos[r["id"]] for n, r in zip(notas, achados)}
+            achados.sort(key=lambda r: -pontos[r["id"]])
+        elif pedido:  # sem API: palavras do pedido que aparecem no "sobre" e na descrição
+            palavras = [w for w in _normalizar(pedido).split() if len(w) > 3]
+            achados.sort(key=lambda r: -sum(w in _normalizar(r["descricao"] + " " + (r.get("sobre") or "")) for w in palavras))
+        # O ambiente da lista fechada vem antes da semelhança: embeddings confundem "tranquilo" com "animado".
+        achados.sort(key=lambda r: -len(set(ambiente) & set(r.get("ambiente") or [])))  # sort estável: mantém o resto da ordem
+        return [{**self._resumo(r), "sobre": r.get("sobre") or "", "ambiente": r.get("ambiente") or [], "tempo_min": minutos[r["id"]], "modo": modo,
+                 "fonte_do_tempo": fonte} | ({"ordem": "semelhança com o pedido" if notas else "palavras do pedido"} if pedido else {})
+                for r in achados[:5]] or [{"aviso": "nenhum restaurante encontrado com esses filtros"}]
+
+    def _tempos(self, modo):
+        """{restaurante_id: minutos} de onde a pessoa está, no modo pedido (OpenRouteService ou estimativa)."""
+        return rotas.tempos(self.origem, CATALOGO["restaurantes"], modo, self.chave_rotas)
+
+    def buscar_prato(self, termos: list[str], tag: Tag = QUALQUER, apenas_abertos: bool = True,
+                     modo: Modo = "a_pe", tempo_maximo_min: int = 0) -> list:
+        """Procura pratos nos cardápios de TODOS os restaurantes (inclui cardápios enviados por foto), pelo nome,
+        descrição, ingredientes e tags. Use quando a pessoa pedir um prato ou ingrediente: "onde tem acarajé?",
+        "algo com camarão", "prato sem lactose", "tem prato vegano?".
+
+        Args:
+            termos: prato ou ingrediente e seus sinônimos, ex.: ["camarão", "camarões"], ["acarajé"], ["moqueca"].
+                Basta um termo bater. Lista vazia = só pela tag.
+            tag: dieta (vegetariano, vegano, sem_gluten, sem_lactose) ou estilo (leve, refrescante, picante, gelado,
+                reforcado, doce, para_dividir). "qualquer" = sem filtro.
+            apenas_abertos: True para mostrar só restaurantes abertos agora.
+            modo: a_pe, carro ou bicicleta, para calcular o tempo até cada restaurante.
+            tempo_maximo_min: só restaurantes a até tantos minutos no modo escolhido. 0 = sem limite.
+        """
+        tag, erro = _opcao(tag, Tag, "tag")
+        if erro or modo not in Modo.__args__:
+            return [{"erro": erro or "modo deve ser a_pe, carro ou bicicleta"}]
+        if isinstance(termos, str):
+            termos = [termos]
+        buscas = [[w.rstrip("s") for w in _normalizar(t).split() if len(w) > 2] for t in termos or []]
+        buscas = [b for b in buscas if b]
+        if not buscas and not tag:
+            return [{"erro": "diga o prato, o ingrediente ou a tag"}]
+
+        def termos_que_batem(p):
+            texto = _normalizar(" ".join([p["nome"], p.get("descricao") or ""] + list(p.get("ingredientes") or [])
+                                         + list(p["tags"]))).replace(",", " ").replace("_", " ").split()
+            # um termo bate se cada palavra dele começa uma palavra do prato ("moqueca" acha "Moqueca baiana", não "abóbora")
+            return sum(all(any(t.startswith(w) for t in texto) for w in busca) for busca in buscas)
+
+        def bate(p):
+            return (not buscas or termos_que_batem(p) > 0) and (not tag or tag in p["tags"])
+
+        # 1. Filtros exatos cortam: aberto, tempo, tag.
+        candidatos, cardapios = [], todos_os_pratos(self.banco)
+        minutos, fonte = self._tempos(modo)
+        for r in CATALOGO["restaurantes"]:
+            if apenas_abertos and not self._aberto(r):
+                continue
+            if tempo_maximo_min and minutos[r["id"]] > tempo_maximo_min:
+                continue
+            candidatos += [(r, p) for p in cardapios.get(r["id"], []) if not tag or tag in p["tags"]]
+        # 2. A semelhança ordena (embeddings); a palavra exata ganha um bônus. Sem API, só as palavras-chave.
+        notas = semantica.notas(agente.cliente_gemini(self.chave_gemini), ", ".join(termos or []) + (f", {tag}" if tag else ""),
+                                [semantica.vetor_do_prato(p) for _, p in candidatos]) if self.chave_gemini and termos else None
+        if notas:
+            # bônus de 0,05 por termo que aparece escrito no prato; perder 0,002 por minuto de caminho desempata pelo mais perto
+            pontos = [n + 0.05 * termos_que_batem(p) - 0.002 * minutos[r["id"]] for n, (r, p) in zip(notas, candidatos)]
+            corte = max(pontos, default=0) - 0.06  # fica só o que está perto do melhor resultado
+            ordem = sorted([(pt, r, p) for pt, (r, p) in zip(pontos, candidatos) if pt >= corte], key=lambda a: -a[0])
+        else:
+            ordem = sorted([(-minutos[r["id"]], r, p) for r, p in candidatos if bate(p)], key=lambda a: -a[0])
+        por_lugar, achados = {}, []
+        for _, r, p in ordem:  # até 2 pratos por restaurante, 6 no total
+            por_lugar[r["id"]] = por_lugar.get(r["id"], 0) + 1
+            if por_lugar[r["id"]] <= 2 and len(achados) < 6:
+                achados.append((r, p))
+        return [{"restaurante": r["nome"], "prato": p["nome"], "preco_reais": round(float(p["preco"]), 2),
+                 "ingredientes": p.get("ingredientes") or [], "tags": p["tags"],
+                 "calorias_estimadas_kcal": p.get("calorias_estimadas"), "culinaria": r["culinaria"], "bairro": r["bairro"],
+                 "distancia_m": _distancia_m(self.origem, r), "tempo_min": minutos[r["id"]], "modo": modo,
+                 "fonte_do_tempo": fonte, "busca": "semelhança" if notas else "palavra-chave"}
+                for r, p in achados] or [{"aviso": f"nenhum restaurante {'aberto ' if apenas_abertos else ''}tem isso no cardápio"}]
+
+    def ver_restaurante(self, restaurante: str = "") -> dict:
+        """Detalhes de um restaurante: cardápio em destaque, horários, endereço, rota (a pé até 2 km, senão transporte público) a partir de onde a pessoa está,
+        espera na fila agora e Cashback (o programa de Giftback do restaurante).
+
+        Args:
+            restaurante: nome ou id do restaurante. Vazio = o restaurante onde a pessoa está, se ela estiver num totem.
+        """
+        r = self._achar(restaurante)
+        if not r:
+            return {"erro": f"não encontrei o restaurante '{restaurante}'" if restaurante else "diga qual restaurante"}
+        info = self._resumo(r)
+        info.update({
+            "descricao": r["descricao"], "sobre": r.get("sobre") or "", "endereco": f"{r['endereco']} - {r['bairro']}, São Paulo",
+            "metro": f"{r['metro_proximo']}, {r['metro_caminhada_min']} min a pé",
+            "pagamentos": r["pagamentos"],
+            "horarios": [f"{DIAS[h['dia_semana'] - 1]} {h['abre']}-{h['fecha']}" for h in CATALOGO["horarios"] if h["restaurante_id"] == r["id"]],
+            "pratos": [f"{p['nome']} (R$ {p['preco']:.2f}"
+                       + (f", cerca de {p['calorias_estimadas']} kcal, estimativa" if p.get("calorias_estimadas") else "") + ")"
+                       + (f" [{', '.join(p['tags'])}]" if p['tags'] else "")
+                       for p in pratos_do_restaurante(self.banco, r["id"])],
+        })
+        if r["id"] != self.origem.get("id"):
+            dist = _distancia_m(self.origem, r)
+            a_pe = dist <= 2000  # até 2 km, a pé; mais longe, transporte público
+            info["rota"] = {
+                "distancia_m": dist, "como": "a pé" if a_pe else "metrô/ônibus",
+                "tempo_a_pe_min": round(dist * 1.3 / 80) if a_pe else None,  # 80 m/min, +30% pelas ruas
+                "link_mapa": f"https://www.google.com/maps/dir/?api=1&origin={self.origem['lat']},{self.origem['lng']}"
+                             f"&destination={r['lat']},{r['lng']}&travelmode={'walking' if a_pe else 'transit'}",
+            }
+        gb = CASHBACK.get(r["id"])
+        if gb:
+            info["cashback"] = f"{gb['percentual']}% da conta volta como crédito por {gb['validade_dias']} dias. {gb['regras']}"
+        if not r["aceita_reserva"]:
+            info["reserva"] = "não aceita reserva: só fila (pode entrar na fila remota pelo celular) ou chegar direto"
+        return info
+
+    def ver_promocoes(self, restaurante: str = "", pessoas: int = 0, codigo: str = "") -> list:
+        """Promoções válidas AGORA. Só ofereça ao cliente o que esta função devolver como válido.
+
+        Args:
+            restaurante: nome ou id. Vazio = o restaurante onde a pessoa está, se ela estiver num totem.
+            pessoas: tamanho do grupo, se o cliente disse (0 = não sabe).
+            codigo: código de cupom que o cliente digitou ou mencionou, ex.: CFBLACK30. Se informado, verifica só esse.
+        """
+        if codigo:
+            promos = [p for p in self._promocoes() if p["codigo"].upper() == codigo.strip().upper()]
+            if not promos:
+                return [{"codigo": codigo, "valida": False, "motivo": "código não existe"}]
+        else:
+            r = self._achar(restaurante)
+            if not r:
+                return [{"erro": f"não encontrei o restaurante '{restaurante}'" if restaurante else "diga qual restaurante"}]
+            promos = [p for p in self._promocoes() if p["restaurante_id"] == r["id"]]
+        saida = []
+        for p in promos:
+            ok, motivo = promocao_valida(p, self.agora, pessoas)
+            if ok or codigo:
+                saida.append({"codigo": p["codigo"], "restaurante": RESTAURANTES[p["restaurante_id"]]["nome"],
+                              "titulo": p["titulo"], "beneficio": detalhe_do_beneficio(p), "regras": p["regras"],
+                              "produtos_selecionados": p.get("itens") or [], "consumo_minimo_reais": float(p.get("conta_minima") or 0),
+                              "exclusiva_do_totem": p["canal"] == "exclusivo_totem", "valida": ok, "motivo": motivo})
+        return saida or [{"aviso": "nenhuma promoção válida agora"}]
+
+    def entrar_na_fila(self, nome: str, pessoas: int, telefone: str = "", restaurante: str = "") -> dict:
+        """Coloca o cliente na fila de espera. GRAVA no banco. Só chame depois de o cliente confirmar nome e pessoas.
+
+        Args:
+            nome: nome para chamar o grupo.
+            pessoas: número de pessoas (1 a 20).
+            telefone: opcional; só com autorização do cliente, para avisar quando a mesa estiver pronta.
+            restaurante: nome ou id. Vazio = o restaurante onde a pessoa está, se ela estiver num totem.
+        """
+        r = self._achar(restaurante)
+        if not r:
+            return {"erro": f"não encontrei o restaurante '{restaurante}'" if restaurante else "diga qual restaurante"}
+        if not 1 <= int(pessoas) <= 20:
+            return {"erro": "número de pessoas deve ser entre 1 e 20"}
+        if not self._aberto(r):
+            return {"erro": f"{r['nome']} está fechado agora"}
+        grupos, espera = self._fila_agora(r)
+        if self.pede_confirmacao:
+            return self._aguardar_confirmacao(
+                "entrar_na_fila", f"Entrar na fila de {r['nome']}: {nome}, {int(pessoas)} pessoas, espera de uns {espera} min"
+                + (", com aviso no telefone" if telefone else ""),
+                nome=nome, pessoas=int(pessoas), telefone=telefone, restaurante=r["id"])
+        with self.banco.begin() as c:
+            uid = self._usuario(c, telefone, nome)
+            fid = "f" + uuid.uuid4().hex[:7]
+            c.execute(text("insert into fila_entradas (id, restaurante_id, usuario_id, nome_chamada, pessoas, telefone, "
+                           "status, criado_em, espera_estimada_min, origem) values (:id, :r, :u, :n, :p, :t, 'aguardando', :c, :e, :canal)"),
+                      {"id": fid, "r": r["id"], "u": uid, "n": nome, "p": int(pessoas), "t": telefone or None,
+                       "c": self.agora.isoformat(), "e": espera, "canal": self.canal})
+            saldo = self._giftback(c, uid, r["id"])
+        self.registro.append(f"Fila: {nome} ({pessoas}p) em {r['nome']}")
+        extras = [p for p in self.ver_promocoes(r["id"], int(pessoas)) if p.get("exclusiva_do_totem")]
+        return {"ok": True, "senha": fid, "restaurante": r["nome"], "posicao": grupos + 1, "espera_estimada_min": espera,
+                "aviso_por_sms": bool(telefone), "giftback_disponivel_reais": saldo,
+                "promocoes_exclusivas_do_totem": extras}
+
+    def reservar_mesa(self, nome: str, pessoas: int, data: str, hora: str, telefone: str = "", restaurante: str = "") -> dict:
+        """Reserva mesa. GRAVA no banco. Só chame depois de o cliente confirmar todos os dados.
+        Se o horário não tiver mesa, devolve horários livres próximos para oferecer.
+
+        Args:
+            nome: nome da reserva.
+            pessoas: número de pessoas (1 a 6; acima disso, orientar a falar com o restaurante).
+            data: AAAA-MM-DD.
+            hora: HH:MM.
+            telefone: opcional; só com autorização do cliente.
+            restaurante: nome ou id. Vazio = o restaurante onde a pessoa está, se ela estiver num totem.
+        """
+        r = self._achar(restaurante)
+        if not r:
+            return {"erro": f"não encontrei o restaurante '{restaurante}'" if restaurante else "diga qual restaurante"}
+        if not r["aceita_reserva"]:
+            return {"erro": f"{r['nome']} não aceita reserva; ofereça a fila"}
+        pessoas = int(pessoas)
+        if not 1 <= pessoas <= 6:
+            return {"erro": "reserva vai até 6 pessoas; para grupos maiores, falar com o restaurante"}
+        mesa = 2 if pessoas <= 2 else 4 if pessoas <= 4 else 6
+
+        def livres(slot):
+            with self.banco.connect() as c:
+                usadas = c.execute(text("select pessoas from reservas where slot_id = :s and status = 'confirmada'"),
+                                   {"s": slot["id"]}).scalars().all()
+            usadas = sum(1 for p in usadas if (2 if p <= 2 else 4 if p <= 4 else 6) == mesa)
+            return slot[f"mesas_{mesa}_livres"] - usadas
+
+        slots = [s for s in CATALOGO["reserva_slots"] if s["restaurante_id"] == r["id"] and s["data"] == data]
+        slot = next((s for s in slots if s["hora"] == hora), None)
+        if not slot or livres(slot) <= 0:
+            alternativas = [s["hora"] for s in slots if livres(s) > 0]
+            return {"ok": False, "motivo": "sem mesa nesse horário" if slot else "horário fora da agenda de reservas",
+                    "horarios_livres_neste_dia": alternativas[:8]}
+        if self.pede_confirmacao:
+            return self._aguardar_confirmacao(
+                "reservar_mesa", f"Reservar mesa em {r['nome']}: {nome}, {pessoas} pessoas, {data[8:10]}/{data[5:7]} às {hora}",
+                nome=nome, pessoas=pessoas, data=data, hora=hora, telefone=telefone, restaurante=r["id"])
+        codigo = "RES-" + uuid.uuid4().hex[:4].upper()
+        with self.banco.begin() as c:
+            uid = self._usuario(c, telefone, nome)
+            c.execute(text("insert into reservas (id, restaurante_id, slot_id, usuario_id, pessoas, status, codigo, criado_em, origem) "
+                           "values (:id, :r, :s, :u, :p, 'confirmada', :cod, :c, :canal)"),
+                      {"id": "rv" + uuid.uuid4().hex[:6], "r": r["id"], "s": slot["id"], "u": uid, "p": pessoas,
+                       "cod": codigo, "c": self.agora.isoformat(), "canal": self.canal})
+        self.registro.append(f"Reserva: {nome} ({pessoas}p) em {r['nome']}, {data} {hora}")
+        return {"ok": True, "codigo": codigo, "restaurante": r["nome"], "data": data, "hora": hora, "pessoas": pessoas}
+
+    def ativar_promocao(self, codigo: str, telefone: str, nome: str = "", pessoas: int = 0) -> dict:
+        """Ativa uma promoção válida e guarda o cupom no telefone do cliente. GRAVA no banco.
+        Só chame com autorização do cliente para usar o telefone.
+
+        Args:
+            codigo: código da promoção (veio de ver_promocoes).
+            telefone: telefone do cliente.
+            nome: nome do cliente, se ele disse.
+            pessoas: tamanho do grupo, se ele disse.
+        """
+        promo = next((p for p in self._promocoes() if p["codigo"].upper() == codigo.strip().upper()), None)
+        if not promo:
+            return {"erro": "código não existe"}
+        ok, motivo = promocao_valida(promo, self.agora, pessoas)
+        if not ok:
+            return {"ok": False, "motivo": motivo}
+        if promo["canal"] == "exclusivo_totem" and self.canal != "totem":
+            return {"ok": False, "motivo": "promoção exclusiva do totem: ative no totem, na entrada do restaurante"}
+        if not _digitos(telefone):
+            return {"erro": "preciso de um telefone para guardar o cupom"}
+        condicoes = self._condicoes(promo, pessoas)
+        if self.pede_confirmacao:
+            return self._aguardar_confirmacao(
+                "ativar_promocao", f"Ativar {promo['titulo']} e guardar o cupom no telefone. " + " ".join(condicoes),
+                codigo=codigo, telefone=telefone, nome=nome, pessoas=pessoas)
+        with self.banco.begin() as c:
+            uid = self._usuario(c, telefone, nome or "Cliente")
+            usos = c.execute(text("select count(*) from promocao_ativacoes where promocao_id = :p and usuario_id = :u"),
+                             {"p": promo["id"], "u": uid}).scalar()
+            if usos >= promo["limite_por_usuario"]:
+                return {"ok": False, "motivo": f"limite de {promo['limite_por_usuario']} usos por pessoa atingido"}
+            cupom = f"{promo['codigo']}-{uid.upper()}"
+            c.execute(text("insert into promocao_ativacoes (id, promocao_id, usuario_id, status, codigo_cupom, criado_em, expira_em, origem) "
+                           "values (:id, :p, :u, 'ativada', :cup, :c, :e, :canal)"),
+                      {"id": "at" + uuid.uuid4().hex[:6], "p": promo["id"], "u": uid, "cup": cupom, "canal": self.canal,
+                       "c": self.agora.isoformat(), "e": (self.agora + timedelta(days=7)).isoformat()})
+        self.registro.append(f"Promoção {promo['codigo']} ativada")
+        return {"ok": True, "cupom": cupom, "titulo": promo["titulo"], "regras": promo["regras"], "valido_por_dias": 7,
+                "condicoes": condicoes}
+
+    def _condicoes(self, promo, pessoas):
+        """O que o cliente precisa saber antes de usar o cupom. O consumo mínimo vale para a conta, que só existe
+        no fim da refeição; aqui o código compara com a conta média do grupo e avisa se não deve alcançar."""
+        condicoes = []
+        minimo = float(promo.get("conta_minima") or 0)
+        if minimo:
+            condicoes.append(f"Vale só com consumo a partir de R$ {minimo:.0f}, conferido na conta.")
+            ticket = RESTAURANTES[promo["restaurante_id"]]["ticket_medio"]
+            if pessoas and ticket * int(pessoas) < minimo:
+                condicoes.append(f"Atenção: para {int(pessoas)} pessoas, a conta média aqui fica em R$ {ticket * int(pessoas):.0f}, "
+                                 f"abaixo do mínimo.")
+        if promo.get("itens"):
+            condicoes.append("Vale só para produtos selecionados: " + ", ".join(promo["itens"]) + ".")
+        return condicoes
+
+    # ---------- só para os botões do totem (o agente do celular não usa)
+
+    def confirmar_chegada(self, codigo_ou_telefone):
+        """Cliente chegou com reserva: acha pelo código (RES-XXXX) ou pelo telefone, para hoje, neste restaurante."""
+        r, hoje = self.origem, self.agora.date().isoformat()
+        with self.banco.begin() as c:
+            linhas = c.execute(text("select v.id, v.codigo, v.pessoas, v.status, s.hora, u.nome, u.telefone from reservas v "
+                                    "join reserva_slots s on s.id = v.slot_id left join usuarios u on u.id = v.usuario_id "
+                                    "where v.restaurante_id = :r and s.data = :hoje"), {"r": r["id"], "hoje": hoje}).mappings().all()
+            busca = codigo_ou_telefone.strip().upper()
+            achada = next((l for l in linhas if l["codigo"] == busca or
+                           (_digitos(busca) and _digitos(l["telefone"]) == _digitos(busca))), None)
+            if not achada:
+                return {"erro": "não achei reserva para hoje com esse código ou telefone. Quer entrar na fila?"}
+            c.execute(text("update reservas set status = 'chegou' where id = :id"), {"id": achada["id"]})
+        self.registro.append(f"Chegada: reserva {achada['codigo']}")
+        return {"ok": True, "codigo": achada["codigo"], "hora": achada["hora"], "pessoas": achada["pessoas"],
+                "nome": achada["nome"] or "cliente"}
+
+    def ver_giftback(self, telefone):
+        """Saldo de Cashback (Giftback) do cliente neste restaurante e as regras do programa."""
+        programa = CASHBACK.get(self.origem["id"])
+        with self.banco.connect() as c:
+            uid = next((u for u, t in c.execute(text("select id, telefone from usuarios"))
+                        if _digitos(telefone) and _digitos(t) == _digitos(telefone)), None)
+            saldo = self._giftback(c, uid, self.origem["id"])
+        return {"saldo_reais": saldo, "programa": (f"{programa['percentual']}% da conta volta como crédito por "
+                                                   f"{programa['validade_dias']} dias. {programa['regras']}") if programa else ""}
+
+
+def origem_do_bairro(bairro):
+    """Ponto de partida de quem usa o celular: o centro dos restaurantes do bairro."""
+    lista = [r for r in CATALOGO["restaurantes"] if r["bairro"] == bairro]
+    return {"id": None, "nome": f"você ({bairro})", "bairro": bairro,
+            "lat": sum(r["lat"] for r in lista) / len(lista), "lng": sum(r["lng"] for r in lista) / len(lista)}
+
+
+def origem_da_localizacao(lat, lng):
+    """Ponto de partida pela localização do navegador (só com permissão da pessoa; não é gravada no banco).
+    Arredonda para ~100 m. Devolve None se a pessoa estiver longe da área do piloto (mais de 30 km do restaurante mais perto)."""
+    ponto = {"lat": round(float(lat), 3), "lng": round(float(lng), 3)}
+    perto = min(CATALOGO["restaurantes"], key=lambda r: _distancia_m(ponto, r))
+    if _distancia_m(ponto, perto) > 30_000:
+        return None
+    return {"id": None, "nome": "você (localização atual)", "bairro": perto["bairro"], **ponto}
