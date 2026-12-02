@@ -54,6 +54,9 @@ def banco_ok():
 DEMO = [r for r in CATALOGO["restaurantes"] if r["destaque_demo"]]
 COM_TOTEM = DEMO + [r for r in CATALOGO["restaurantes"] if r["tem_totem"] and not r["destaque_demo"]]
 
+# Conta fictícia da demo: quem testa vê na barra lateral o nome e o telefone para usar (ex.: confirmar a reserva no totem).
+CONTA_DEMO = {"nome": "Ariel", "telefone": "(11) 90000-2027"}
+
 BAIRROS = sorted({r["bairro"] for r in CATALOGO["restaurantes"]})
 
 # Escolhas da barra lateral que só aparecem em algumas telas. O Streamlit apaga o valor de um campo que some da tela;
@@ -80,6 +83,11 @@ with st.sidebar:
         agora = datetime.combine(data, hora, tzinfo=FUSO)
     if not tela.startswith("📊"):  # o clima vai para o Voltinha (celular e totem), nunca como aviso na tela
         modo_clima = st.selectbox("Clima", ["Real (Open-Meteo)", "Simular chuva", "Simular calor", "Simular frio"], key="w_clima")
+    if not tela.startswith("📊"):
+        with st.container(border=True):
+            st.markdown(f"👤 **Conta da demo: {CONTA_DEMO['nome']}**  \n📞 {CONTA_DEMO['telefone']}")
+            st.caption("Fictícia. No celular, o Voltinha já usa esse nome e telefone. No totem, digite o telefone para "
+                       "confirmar a reserva, ver o Cashback ou guardar cupons.")
     explicar = st.toggle("💡 Mostrar o porquê", help="Para quem avalia: coloca um botão 💡 perto de cada função, "
                          "explicando por que ela existe e qual dor do Comer Fora resolve.")
     st.caption("Dados 100% fictícios, criados para o case. Nenhum dado real do iFood ou de pessoas.")
@@ -166,6 +174,7 @@ def tela_celular():
     f = novo_atendimento(("celular", origem["lat"], origem["lng"], agora.isoformat() if simular else "agora", modo_clima),
                          lambda: Ferramentas(origem, agora, banco(), clima_simulado_ou_real(origem), canal="celular",
                                              chave_rotas=config("ORS_API_KEY", ""), chave_gemini=config("GEMINI_API_KEY")))
+    f.conta = CONTA_DEMO  # conta aberta no celular: o Voltinha usa nome e telefone sem perguntar (o Confirmar continua)
     st.title("E aí, tá com fome de quê? Fala comigo!")
     onde = f"perto de você ({origem['bairro']})" if origem["id"] is None and "localização" in origem["nome"] else f"você está em {bairro}"
     st.caption(f"iFood Comer Fora · {onde} · {agora.strftime('%d/%m %H:%M')} · {clima.descrever(f.clima)}")
@@ -177,7 +186,7 @@ def tela_celular():
         st.error("Falta a chave do Gemini (GEMINI_API_KEY nos Secrets).")
         return
     conversa_com_voltinha(f, "celular", chave,
-        "Oi! Sou o **Voltinha** e tô aqui pra te ajudar a escolher aonde ir. Diz pra mim, tá com fome de quê? "
+        f"Oi, {CONTA_DEMO['nome']}! Sou o **Voltinha** e tô aqui pra te ajudar a escolher aonde ir. Diz pra mim, tá com fome de quê? "
         "Alguma culinária específica? Desejando algum prato? Te ajudo a saber mais sobre os restaurantes, como chegar lá, "
         "seus cardápios, benefícios e até guardo seu lugar na fila ou reservo, se preferir!")
 
@@ -196,12 +205,17 @@ def conversa_com_voltinha(f, prefixo, chave, saudacao):
     pergunta = st.chat_input("Escreva aqui...", max_chars=agente.LIMITE_CARACTERES)
     if pergunta:
         st.session_state[mensagens].append({"papel": "user", "texto": pergunta})
-        with st.spinner("Consultando..."):
+        with st.chat_message("user"):  # a mensagem aparece na hora, antes da resposta
+            st.markdown(pergunta)
+        with st.chat_message("assistant"):  # três pontinhos enquanto o Voltinha "digita"
+            digitando = st.empty()
+            digitando.markdown(DIGITANDO, unsafe_allow_html=True)
             try:
                 resposta, usadas = agente.perguntar(st.session_state[conversa], pergunta, f)
             except Exception as erro:  # limite do plano grátis, rede, chave inválida...
                 print(f"ERRO DO AGENTE: {erro!r}", flush=True)  # aparece no log do Streamlit (Manage app)
                 resposta, usadas = f"Tive um problema para responder agora. Tente de novo em instantes. ({type(erro).__name__}: {str(erro)[:300]})", []
+            digitando.empty()
         st.session_state[mensagens].append({"papel": "assistant", "texto": resposta, "ferramentas": usadas})
         st.rerun()
     if f.pendente:  # o agente pediu para gravar: só grava se a pessoa tocar em Confirmar
@@ -218,6 +232,17 @@ def conversa_com_voltinha(f, prefixo, chave, saudacao):
                 st.rerun()
     if f.registro:
         st.success("Feito nesta conversa: " + " · ".join(f.registro))
+
+
+# Balão "digitando" (três pontinhos), só CSS. Quem pede menos movimento no sistema vê os pontinhos parados.
+DIGITANDO = """<style>
+.voltinha-digitando {display: inline-flex; gap: 5px; padding: 8px 2px;}
+.voltinha-digitando span {width: 8px; height: 8px; border-radius: 50%; background: #9aa0a6; animation: voltinha-pontos 1.2s infinite ease-in-out;}
+.voltinha-digitando span:nth-child(2) {animation-delay: .2s;}
+.voltinha-digitando span:nth-child(3) {animation-delay: .4s;}
+@keyframes voltinha-pontos {0%, 60%, 100% {opacity: .3; transform: translateY(0);} 30% {opacity: 1; transform: translateY(-4px);}}
+@media (prefers-reduced-motion: reduce) {.voltinha-digitando span {animation: none; opacity: .6;}}
+</style><div class="voltinha-digitando" aria-label="Voltinha está digitando"><span></span><span></span><span></span></div>"""
 
 
 def encerrar_conversa(prefixo):

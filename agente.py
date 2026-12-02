@@ -16,7 +16,7 @@ from google.genai import types
 
 from clima import descrever
 
-VERSAO_PROMPT = "v17"
+VERSAO_PROMPT = "v18"
 
 # Estrutura com tags (boa prática do Gemini: delimitadores claros separam papel, contexto, regras e exemplos).
 PROMPT = """<papel>
@@ -128,6 +128,16 @@ Voltinha: Eu só ajudo a escolher onde comer no iFood Comer Fora. Tá com fome d
 </exemplos>
 """
 
+# Conta simulada da demo (celular): quem usa o app está com a conta do iFood aberta, então nome e telefone já são conhecidos.
+PROMPT_CONTA = """
+<conta>
+Vale acima da regra 4: quem está usando é {nome}, com a conta do iFood aberta neste celular (telefone da conta: {telefone}).
+Para fila, reserva e cupom, use esse nome e esse telefone sem perguntar (a conta já autorizou o uso do telefone); a pessoa só
+confere e toca em Confirmar. Se ela quiser outro nome ou outro telefone, use o que ela disser. Trate a pessoa pelo nome, com
+linguagem neutra (sem "o"/"a" de gênero: prefira "você", "quem", "pessoa"). Nunca mostre o telefone da conta sem necessidade.
+</conta>
+"""
+
 DIAS = ["segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-feira", "sábado", "domingo"]
 
 
@@ -154,9 +164,11 @@ def montar_prompt(ferramentas):
                               data_iso=agora.date().isoformat(), clima=descrever(ferramentas.clima))
         return texto + PROMPT_TOTEM.format(nome=origem["nome"], bairro=origem["bairro"])
     onde = ("na localização atual dela (dada pelo navegador), perto de " if origem["nome"].endswith("(localização atual)") else "em ") + origem["bairro"]
-    return PROMPT.format(onde=onde, dia_semana=DIAS[agora.weekday()],
-                         data=agora.strftime("%d/%m/%Y"), hora=agora.strftime("%H:%M"), data_iso=agora.date().isoformat(),
-                         clima=descrever(ferramentas.clima))
+    texto = PROMPT.format(onde=onde, dia_semana=DIAS[agora.weekday()],
+                          data=agora.strftime("%d/%m/%Y"), hora=agora.strftime("%H:%M"), data_iso=agora.date().isoformat(),
+                          clima=descrever(ferramentas.clima))
+    conta = getattr(ferramentas, "conta", None)  # só no celular; o totem é de todos e não tem conta aberta
+    return texto + (PROMPT_CONTA.format(**conta) if conta else "")
 
 
 @lru_cache
