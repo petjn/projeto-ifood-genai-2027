@@ -73,6 +73,17 @@ def _opcao(valor, tipo, nome):
     return ("" if valor == QUALQUER else valor), None
 
 
+def banco_conecta(banco):
+    """(True, "") ou (False, tipo do erro), sem mostrar a URL nem a senha. O erro completo vai só para o log."""
+    try:
+        with banco.connect() as c:
+            c.execute(text("select 1"))
+        return True, ""
+    except Exception as erro:
+        print(f"ERRO ao conectar no banco: {erro!r}", flush=True)
+        return False, type(erro).__name__
+
+
 def conectar_banco(url=None):
     url = url or os.environ.get("DATABASE_URL") or f"sqlite:///{PASTA / 'comer_fora.sqlite'}"
     return create_engine(url, pool_pre_ping=True)
@@ -82,8 +93,12 @@ def promocoes_do_copiloto(banco):
     """Promoções criadas pelo copiloto do restaurante e aprovadas pelo dono (ficam no banco, id 'cp...')."""
     def lista(valor):  # Postgres devolve lista; SQLite guarda texto JSON
         return json.loads(valor) if isinstance(valor, str) else list(valor or [])
-    with banco.connect() as c:
-        linhas = c.execute(text("select * from promocoes where id like 'cp%'")).mappings().all()
+    try:
+        with banco.connect() as c:
+            linhas = c.execute(text("select * from promocoes where id like 'cp%'")).mappings().all()
+    except Exception as erro:  # banco fora: segue só com as promoções do catálogo (plano B)
+        print(f"ERRO ao ler promoções do Copiloto (seguindo sem elas): {erro!r}", flush=True)
+        return []
     return [{**l, "beneficio": l.get("beneficio") or ("desconto_no_local" if l["tipo"].startswith("desconto") else "cortesia"),
              "ativa": bool(l["ativa"]), "valor": float(l["valor"] or 0), "conta_minima": float(l["conta_minima"] or 0),
              "dias_semana": [int(d) for d in lista(l["dias_semana"])], "regras": lista(l["regras"]), "itens": lista(l.get("itens")),
@@ -92,8 +107,12 @@ def promocoes_do_copiloto(banco):
 
 def pratos_do_restaurante(banco, restaurante_id):
     """Cardápio importado por foto (no banco, id 'fp...') se existir; senão, o do catálogo."""
-    with banco.connect() as c:
-        linhas = c.execute(text("select * from pratos where id like 'fp%' and restaurante_id = :r"), {"r": restaurante_id}).mappings().all()
+    try:
+        with banco.connect() as c:
+            linhas = c.execute(text("select * from pratos where id like 'fp%' and restaurante_id = :r"), {"r": restaurante_id}).mappings().all()
+    except Exception as erro:  # banco fora: segue com o catálogo (plano B)
+        print(f"ERRO ao ler o cardápio do banco (seguindo com o catálogo): {erro!r}", flush=True)
+        linhas = []
     if linhas:
         return [_prato_do_banco(l) for l in linhas]
     return [p for p in CATALOGO["pratos"] if p["restaurante_id"] == restaurante_id]
@@ -107,12 +126,17 @@ def _prato_do_banco(linha):
 
 
 def todos_os_pratos(banco):
-    """{restaurante_id: pratos} de todos os restaurantes, com uma consulta só ao banco (para buscar_prato)."""
-    with banco.connect() as c:
-        linhas = c.execute(text("select * from pratos where id like 'fp%'")).mappings().all()
+    """{restaurante_id: pratos} de todos os restaurantes, com uma consulta só ao banco (para buscar_prato).
+    Se o banco falhar, usa só o catálogo (plano B) e escreve o erro no log."""
     por_foto = {}
-    for l in linhas:
-        por_foto.setdefault(l["restaurante_id"], []).append(_prato_do_banco(l))
+    try:
+        with banco.connect() as c:
+            linhas = c.execute(text("select * from pratos where id like 'fp%'")).mappings().all()
+        for l in linhas:
+            por_foto.setdefault(l["restaurante_id"], []).append(_prato_do_banco(l))
+    except Exception as erro:
+        print(f"ERRO ao ler cardápios por foto (seguindo só com o catálogo): {erro!r}", flush=True)
+        por_foto = {}
     cardapios = {}
     for p in CATALOGO["pratos"]:
         cardapios.setdefault(p["restaurante_id"], []).append(p)
@@ -324,11 +348,26 @@ class Ferramentas:
                 return True
         return False
 
+    def _proxima_abertura(self, r):
+        """Ex.: "hoje às 18:30" ou "qua às 11:30" (próximos 7 dias), para quando o lugar está fechado."""
+        agora_min = _minutos(self.agora.strftime("%H:%M"))
+        for dias in range(8):
+            dia = (self.agora.isoweekday() - 1 + dias) % 7 + 1
+            aberturas = sorted(h["abre"] for h in CATALOGO["horarios"] if h["restaurante_id"] == r["id"] and h["dia_semana"] == dia
+                               and (dias or _minutos(h["abre"]) > agora_min))
+            if aberturas:
+                return ("hoje" if dias == 0 else "amanhã" if dias == 1 else DIAS[dia - 1]) + f" às {aberturas[0]}"
+        return "sem horário cadastrado"
+
     def _fila_agora(self, r):
         """Grupos aguardando (banco) e espera estimada (histórico + fila real)."""
-        with self.banco.connect() as c:
-            grupos = c.execute(text("select count(*) from fila_entradas where restaurante_id = :r and status = 'aguardando'"),
-                               {"r": r["id"]}).scalar()
+        try:
+            with self.banco.connect() as c:
+                grupos = c.execute(text("select count(*) from fila_entradas where restaurante_id = :r and status = 'aguardando'"),
+                                   {"r": r["id"]}).scalar()
+        except Exception as erro:  # banco fora: estima só pelo histórico (plano B)
+            print(f"ERRO ao ler a fila (usando só o histórico): {erro!r}", flush=True)
+            grupos = 0
         hist = next((e["espera_media_min"] for e in CATALOGO["espera_historica"]
                      if e["restaurante_id"] == r["id"] and e["dia_semana"] == self.agora.isoweekday()
                      and e["hora"] == self.agora.hour), 0)
@@ -534,11 +573,16 @@ class Ferramentas:
             por_lugar[r["id"]] = por_lugar.get(r["id"], 0) + 1
             if por_lugar[r["id"]] <= 2 and len(achados) < 6:
                 achados.append((r, p))
+        if not achados and apenas_abertos:  # nada aberto: mostra quem tem, fechado agora, e quando abre
+            fechados = self.buscar_prato(termos, tag, False, modo, tempo_maximo_min)
+            if fechados and "prato" in fechados[0]:
+                return [{"aviso": "nenhum restaurante ABERTO AGORA tem isso; estes têm, mas estão fechados agora"}] + fechados
         return [{"restaurante": r["nome"], "prato": p["nome"], "preco_reais": round(float(p["preco"]), 2),
                  "descricao": p.get("descricao") or "", "ingredientes": p.get("ingredientes") or [], "tags": p["tags"],
                  "calorias_estimadas_kcal": p.get("calorias_estimadas"), "culinaria": r["culinaria"], "bairro": r["bairro"],
                  "distancia_m": _distancia_m(self.origem, r), "tempo_min": minutos[r["id"]], "modo": modo,
-                 "fonte_do_tempo": fonte, "busca": "semelhança" if notas else "palavra-chave"}
+                 "fonte_do_tempo": fonte, "busca": "semelhança" if notas else "palavra-chave",
+                 "aberto_agora": self._aberto(r)} | ({} if self._aberto(r) else {"abre": self._proxima_abertura(r)})
                 for r, p in achados] or [{"aviso": f"nenhum restaurante {'aberto ' if apenas_abertos else ''}tem isso no cardápio"}]
 
     def ver_restaurante(self, restaurante: str = "") -> dict:

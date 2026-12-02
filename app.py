@@ -21,7 +21,8 @@ import cardapio
 import clima
 import copiloto
 from ferramentas import (CATALOGO, DIAS, PASTA as PASTA_DADOS, MAX_PESSOAS, RESTAURANTES, Ferramentas, celular, conectar_banco,
-                         origem_da_localizacao, origem_do_bairro, promocoes_do_copiloto, situacao_da_promocao)
+                         banco_conecta, origem_da_localizacao, origem_do_bairro,
+                         promocoes_do_copiloto, situacao_da_promocao)
 
 st.set_page_config(page_title="iFood Comer Fora", page_icon="🍽️", layout="centered")
 FUSO = ZoneInfo("America/Sao_Paulo")
@@ -40,6 +41,11 @@ def config(nome, padrao=None):
 @st.cache_resource
 def banco():
     return conectar_banco(config("DATABASE_URL"))
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def banco_ok():
+    return banco_conecta(banco())
 
 
 # ----------------------------------------------------------------- barra lateral
@@ -326,6 +332,9 @@ def botao_flutuante_do_voltinha():
 def tela_painel():
     r = RESTAURANTES[totem_id]
     st.title(f"📊 Painel · {r['nome']}")
+    if not banco_ok()[0]:
+        st.info("O painel volta a funcionar assim que o banco conectar.")
+        return
     operacao, aba_copiloto, aba_cardapio = st.tabs(["Operação", "Copiloto", "Cardápio por foto (IA)"])
     with operacao:
         tela_operacao(r)
@@ -468,6 +477,14 @@ def tela_cardapio(r):
             st.toast("Cardápio salvo. O totem já mostra os pratos novos.")
             st.rerun()
 
+
+conectou, tipo_do_erro = banco_ok()
+if not conectou and tela.startswith("📊"):
+    st.error(f"O app não conseguiu conectar ao banco de dados ({tipo_do_erro}). Confira o DATABASE_URL nos Secrets: "
+             "postgresql://usuario:senha@host:porta/postgres, com um único @ antes do host. Se a senha tiver @, # ou /, "
+             "troque por %40, %23 ou %2F. Enquanto isso, nada é gravado. O erro completo está no log (Manage app).")
+elif not conectou:
+    st.caption("⚠️ Banco de dados desconectado: dá para consultar, mas fila, reserva e cupom não serão gravados agora.")
 
 if tela.startswith("📱"):
     tela_celular()

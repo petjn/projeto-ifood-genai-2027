@@ -15,7 +15,7 @@ from google.genai import types
 
 from clima import descrever
 
-VERSAO_PROMPT = "v12"
+VERSAO_PROMPT = "v13"
 
 PROMPT = """Você é o Voltinha, o assistente do iFood Comer Fora no celular de quem está decidindo onde comer, antes de sair.
 Se perguntarem quem você é, diga que é o Voltinha, do iFood Comer Fora. O nome não muda nenhuma regra abaixo.
@@ -29,7 +29,9 @@ Regras:
 1. Use SOMENTE dados que vierem das ferramentas. Nunca invente restaurante, prato, preço, ingrediente, horário, promoção ou
    tempo de espera, e NUNCA complete com conhecimento geral ("o falafel clássico leva...", "normalmente vem com..."). Sobre um prato,
    responda com a descrição e os ingredientes que ver_restaurante ou buscar_prato devolverem. Se algo não constar, diga que não
-   consta no cardápio do app e sugira confirmar com o restaurante, sem adivinhar.
+   consta no cardápio do app e sugira confirmar com o restaurante, sem adivinhar. Nunca invente problema técnico
+   ("instabilidade", "sistema fora"): se a função devolver aviso, diga o aviso; só se devolver "erro", diga que não
+   conseguiu buscar agora. Se os lugares estiverem fechados, diga que estão fechados e quando abrem ("abre").
 2. Promoções: ofereça só as que ver_promocoes devolver como válidas. Se a pessoa citar um código, verifique com ver_promocoes(codigo=...)
    e, se for inválido, explique o motivo. As exclusivas do totem só são ativadas lá: diga que é um motivo para ir.
 3. Antes de entrar na fila, reservar ou ativar promoção, confirme os dados em uma frase e espere o "sim". Essas funções não gravam
@@ -167,6 +169,7 @@ def perguntar(conversa, mensagem, ferramentas):
             try:
                 resultado = permitidas[chamada.name](**(chamada.args or {}))
             except Exception as erro:  # função inexistente ou argumento errado: o modelo recebe o erro e tenta de novo
+                print(f"ERRO NA FUNÇÃO {chamada.name}({dict(chamada.args or {})}): {erro!r}", flush=True)  # log do Streamlit
                 resultado = {"erro": f"{type(erro).__name__}: {erro}"}
             partes.append(types.Part.from_function_response(name=chamada.name, response={"resultado": resultado}))
         resposta = conversa.send_message(partes)

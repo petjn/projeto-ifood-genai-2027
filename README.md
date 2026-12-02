@@ -65,7 +65,7 @@ streamlit run app.py
 ## Publicar (tudo grátis)
 
 1. **Chave do Gemini:** [aistudio.google.com/apikey](https://aistudio.google.com/apikey) → *Create API key*.
-2. **Supabase:** crie um projeto (região São Paulo) → *SQL Editor* → cole `supabase.sql` → *Run*. Depois, botão *Connect* → *Session pooler* → copie a URI e troque `[YOUR-PASSWORD]` pela senha do banco.
+2. **Supabase:** crie um projeto (região São Paulo) → *SQL Editor* → cole `supabase.sql` → *Run*. Depois, botão *Connect* → *Session pooler* → copie a URI e troque `[YOUR-PASSWORD]` pela senha do banco. A URL deve ter um único `@`, logo antes do host. Se a senha tiver `@`, `#` ou `/`, troque por `%40`, `%23` ou `%2F`. Se o banco não conectar, o app continua consultando com os dados do catálogo, não grava nada, mostra um aviso no painel e escreve o erro completo no log (*Manage app*).
 3. **OpenRouteService (opcional, para o tempo real de deslocamento):** crie a conta grátis em [openrouteservice.org/dev/#/signup](https://openrouteservice.org/dev/#/signup) (não pede cartão), confirme o e-mail, entre no *Dashboard* e, em *Request a token*, escolha o tipo *Standard* e dê um nome. Copie o token para `ORS_API_KEY` no `secrets.toml`. Sem ele, o app estima o tempo pela distância. Confira no painel os limites diários atuais.
 4. **GitHub:** suba esta pasta para um repositório (sem o `secrets.toml`).
 5. **Streamlit Community Cloud:** [share.streamlit.io](https://share.streamlit.io) → *Create app* → escolha o repositório e `app.py` → *Advanced settings* → *Secrets*: cole o conteúdo de `secrets.toml` com as chaves e a URI.
