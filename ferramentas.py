@@ -131,6 +131,40 @@ def _digitos(telefone):
     return "".join(c for c in str(telefone or "") if c.isdigit())[-11:]
 
 
+# Validação no código (vale para totem, celular, agente e painel; o modelo não consegue pular).
+MAX_PESSOAS = 10  # padrão do Comer Fora
+DDDS = {*range(11, 20), 21, 22, 24, 27, 28, *range(31, 36), 37, 38, *range(41, 50), 51, 53, 54, 55,
+        *range(61, 70), 71, 73, 74, 75, 77, 79, *range(81, 90), *range(91, 100)}
+ERRO_TELEFONE = "telefone deve ser um celular com DDD, ex.: (11) 91234-5678"
+
+
+def celular(telefone):
+    """(telefone no formato +55 11 91234-5678, erro). Vazio = ("", None). Aceita máscara e +55; recusa número gigante,
+    letras, DDD inexistente e fixo (celular brasileiro tem 11 dígitos com DDD e começa com 9)."""
+    texto = str(telefone or "").strip()
+    if not texto:
+        return "", None
+    d = "".join(c for c in texto if c.isdigit())
+    if len(texto) > 20 or any(c not in "0123456789 ()-+." for c in texto):
+        return "", ERRO_TELEFONE
+    if len(d) == 13 and d.startswith("55"):
+        d = d[2:]
+    if len(d) != 11 or int(d[:2]) not in DDDS or d[2] != "9":
+        return "", ERRO_TELEFONE
+    return f"+55 {d[:2]} {d[2:7]}-{d[7:]}", None
+
+
+def numero_de_pessoas(pessoas, permitir_zero=False):
+    """(pessoas como inteiro, erro). De 1 a 10; 0 só onde quer dizer "não sei" (ver promoções)."""
+    try:
+        n = int(pessoas or 0)
+    except (TypeError, ValueError):
+        return 0, f"número de pessoas deve ser de 1 a {MAX_PESSOAS}"
+    if (permitir_zero and n == 0) or 1 <= n <= MAX_PESSOAS:
+        return n, None
+    return 0, f"número de pessoas deve ser de 1 a {MAX_PESSOAS} (padrão do Comer Fora); grupos maiores, falar com o restaurante"
+
+
 def _distancia_m(a, b):
     """Distância em linha reta (metros) entre dois restaurantes."""
     lat1, lng1, lat2, lng2 = map(math.radians, [a["lat"], a["lng"], b["lat"], b["lng"]])
@@ -181,13 +215,34 @@ def promocao_valida(promo, agora, pessoas=None):
     return True, ""
 
 
+def situacao_da_promocao(promo, agora):
+    """Para o painel: "valendo agora", "agendada (...)", "desativada", "encerrada" ou "começa em ...".
+    Uma promoção ligada mas fora do dia ou do horário aparece como agendada, em vez de sumir."""
+    ok, _ = promocao_valida(promo, agora)
+    if ok:
+        return "valendo agora"
+    hoje = agora.date().isoformat()
+    if not promo["ativa"]:
+        return "desativada"
+    if hoje > promo["valido_ate"]:
+        return "encerrada"
+    if hoje < promo["valido_de"]:
+        return f"agendada: começa em {promo['valido_de'][8:10]}/{promo['valido_de'][5:7]}"
+    horario = f"das {promo['hora_inicio']} às {promo['hora_fim']}" if promo["hora_inicio"] else "o dia todo"
+    if agora.isoweekday() in promo["dias_semana"] and promo["hora_inicio"] and \
+            _minutos(agora.strftime("%H:%M")) < _minutos(promo["hora_inicio"]):
+        return f"agendada: hoje {horario}"
+    dias = ", ".join(DIAS[d - 1] for d in sorted(promo["dias_semana"]))
+    return f"agendada: {dias}, {horario}"
+
+
 # ----------------------------------------------------------------- ferramentas
 
 class Ferramentas:
     """Um objeto por atendimento: sabe de onde a pessoa parte (restaurante do totem ou bairro no celular),
     que horas são e por qual canal ela está (totem ou celular)."""
 
-    def __init__(self, origem, agora, banco, clima=None, canal="totem", chave_rotas="", chave_gemini=None):
+    def __init__(self, origem, agora, banco, clima=None, canal="totem", chave_rotas="", chave_gemini=None, com_agente=False):
         self.origem = origem  # um restaurante (totem) ou um ponto do bairro (celular): precisa de nome, lat e lng
         self.canal = canal
         self.chave_rotas = chave_rotas  # OpenRouteService; vazio = estimativa em linha reta
@@ -198,11 +253,15 @@ class Ferramentas:
         self.registro = []  # ações gravadas nesta conversa (para mostrar na tela)
         # No celular, quem grava é a pessoa, não o modelo: as funções que gravam só deixam a ação pendente,
         # e ela só vai para o banco quando a pessoa toca em "Confirmar" na tela (confirmar_pendente).
-        self.pede_confirmacao = canal == "celular"
+        self.pede_confirmacao = canal == "celular" or com_agente
         self.pendente = None
+        # No totem, tudo fica preso ao restaurante do totem: o Voltinha não busca nem recomenda outros lugares.
+        self.so_esta_casa = canal == "totem"
 
     def lista(self):
-        """As funções que o modelo pode chamar."""
+        """As funções que o modelo pode chamar. No totem, só as da própria casa (sem busca de outros restaurantes)."""
+        if self.so_esta_casa:
+            return [self.ver_restaurante, self.ver_promocoes, self.entrar_na_fila, self.reservar_mesa, self.ativar_promocao]
         return [self.buscar_restaurantes, self.buscar_prato, self.ver_restaurante, self.ver_promocoes,
                 self.entrar_na_fila, self.reservar_mesa, self.ativar_promocao]
 
@@ -230,6 +289,17 @@ class Ferramentas:
         return CATALOGO["promocoes"] + promocoes_do_copiloto(self.banco)
 
     def _achar(self, nome_ou_id):
+        r = self._achar_no_catalogo(nome_ou_id)
+        if self.so_esta_casa and r and r["id"] != self.origem.get("id"):
+            return None  # no totem, outro restaurante "não existe" para as funções
+        return r
+
+    def _nao_achei(self, restaurante):
+        if self.so_esta_casa:
+            return f"no totem só há informações de {self.origem['nome']}; outros restaurantes, só no app do iFood"
+        return f"não encontrei o restaurante '{restaurante}'" if restaurante else "diga qual restaurante"
+
+    def _achar_no_catalogo(self, nome_ou_id):
         if not nome_ou_id:
             return self.origem if "culinaria" in self.origem else None
         alvo = _normalizar(nome_ou_id)
@@ -480,7 +550,7 @@ class Ferramentas:
         """
         r = self._achar(restaurante)
         if not r:
-            return {"erro": f"não encontrei o restaurante '{restaurante}'" if restaurante else "diga qual restaurante"}
+            return {"erro": self._nao_achei(restaurante)}
         info = self._resumo(r)
         info.update({
             "descricao": r["descricao"], "sobre": r.get("sobre") or "", "endereco": f"{r['endereco']} - {r['bairro']}, São Paulo",
@@ -517,14 +587,18 @@ class Ferramentas:
             pessoas: tamanho do grupo, se o cliente disse (0 = não sabe).
             codigo: código de cupom que o cliente digitou ou mencionou, ex.: CFBLACK30. Se informado, verifica só esse.
         """
+        pessoas, erro = numero_de_pessoas(pessoas, permitir_zero=True)
+        if erro:
+            return [{"erro": erro}]
         if codigo:
-            promos = [p for p in self._promocoes() if p["codigo"].upper() == codigo.strip().upper()]
+            promos = [p for p in self._promocoes() if p["codigo"].upper() == codigo.strip().upper()
+                      and (not self.so_esta_casa or p["restaurante_id"] == self.origem["id"])]
             if not promos:
                 return [{"codigo": codigo, "valida": False, "motivo": "código não existe"}]
         else:
             r = self._achar(restaurante)
             if not r:
-                return [{"erro": f"não encontrei o restaurante '{restaurante}'" if restaurante else "diga qual restaurante"}]
+                return [{"erro": self._nao_achei(restaurante)}]
             promos = [p for p in self._promocoes() if p["restaurante_id"] == r["id"]]
         saida = []
         for p in promos:
@@ -541,15 +615,17 @@ class Ferramentas:
 
         Args:
             nome: nome para chamar o grupo.
-            pessoas: número de pessoas (1 a 20).
+            pessoas: número de pessoas (1 a 10).
             telefone: opcional; só com autorização do cliente, para avisar quando a mesa estiver pronta.
             restaurante: nome ou id. Vazio = o restaurante onde a pessoa está, se ela estiver num totem.
         """
         r = self._achar(restaurante)
         if not r:
-            return {"erro": f"não encontrei o restaurante '{restaurante}'" if restaurante else "diga qual restaurante"}
-        if not 1 <= int(pessoas) <= 20:
-            return {"erro": "número de pessoas deve ser entre 1 e 20"}
+            return {"erro": self._nao_achei(restaurante)}
+        pessoas, erro = numero_de_pessoas(pessoas)
+        telefone, erro_tel = celular(telefone)
+        if erro or erro_tel:
+            return {"erro": erro or erro_tel}
         if not self._aberto(r):
             return {"erro": f"{r['nome']} está fechado agora"}
         grupos, espera = self._fila_agora(r)
@@ -578,7 +654,7 @@ class Ferramentas:
 
         Args:
             nome: nome da reserva.
-            pessoas: número de pessoas (1 a 6; acima disso, orientar a falar com o restaurante).
+            pessoas: número de pessoas (1 a 10; de 7 a 10, o restaurante junta duas mesas).
             data: AAAA-MM-DD.
             hora: HH:MM.
             telefone: opcional; só com autorização do cliente.
@@ -586,20 +662,23 @@ class Ferramentas:
         """
         r = self._achar(restaurante)
         if not r:
-            return {"erro": f"não encontrei o restaurante '{restaurante}'" if restaurante else "diga qual restaurante"}
+            return {"erro": self._nao_achei(restaurante)}
         if not r["aceita_reserva"]:
             return {"erro": f"{r['nome']} não aceita reserva; ofereça a fila"}
-        pessoas = int(pessoas)
-        if not 1 <= pessoas <= 6:
-            return {"erro": "reserva vai até 6 pessoas; para grupos maiores, falar com o restaurante"}
-        mesa = 2 if pessoas <= 2 else 4 if pessoas <= 4 else 6
+        pessoas, erro = numero_de_pessoas(pessoas)
+        telefone, erro_tel = celular(telefone)
+        if erro or erro_tel:
+            return {"erro": erro or erro_tel}
+
+        def mesas(p):  # de 7 a 10 pessoas: junta uma mesa de 6 com uma de 4
+            return [2] if p <= 2 else [4] if p <= 4 else [6] if p <= 6 else [6, 4]
 
         def livres(slot):
             with self.banco.connect() as c:
                 usadas = c.execute(text("select pessoas from reservas where slot_id = :s and status = 'confirmada'"),
                                    {"s": slot["id"]}).scalars().all()
-            usadas = sum(1 for p in usadas if (2 if p <= 2 else 4 if p <= 4 else 6) == mesa)
-            return slot[f"mesas_{mesa}_livres"] - usadas
+            ocupadas = [m for p in usadas for m in mesas(p)]
+            return min(slot[f"mesas_{m}_livres"] - ocupadas.count(m) for m in mesas(pessoas))
 
         slots = [s for s in CATALOGO["reserva_slots"] if s["restaurante_id"] == r["id"] and s["data"] == data]
         slot = next((s for s in slots if s["hora"] == hora), None)
@@ -631,7 +710,12 @@ class Ferramentas:
             nome: nome do cliente, se ele disse.
             pessoas: tamanho do grupo, se ele disse.
         """
-        promo = next((p for p in self._promocoes() if p["codigo"].upper() == codigo.strip().upper()), None)
+        pessoas, erro = numero_de_pessoas(pessoas, permitir_zero=True)
+        telefone, erro_tel = celular(telefone)
+        if erro or erro_tel or not telefone:
+            return {"erro": erro or erro_tel or "preciso de um telefone (celular com DDD) para guardar o cupom"}
+        promo = next((p for p in self._promocoes() if p["codigo"].upper() == codigo.strip().upper()
+                      and (not self.so_esta_casa or p["restaurante_id"] == self.origem["id"])), None)
         if not promo:
             return {"erro": "código não existe"}
         ok, motivo = promocao_valida(promo, self.agora, pessoas)
@@ -639,8 +723,6 @@ class Ferramentas:
             return {"ok": False, "motivo": motivo}
         if promo["canal"] == "exclusivo_totem" and self.canal != "totem":
             return {"ok": False, "motivo": "promoção exclusiva do totem: ative no totem, na entrada do restaurante"}
-        if not _digitos(telefone):
-            return {"erro": "preciso de um telefone para guardar o cupom"}
         condicoes = self._condicoes(promo, pessoas)
         if self.pede_confirmacao:
             return self._aguardar_confirmacao(
@@ -685,7 +767,7 @@ class Ferramentas:
             linhas = c.execute(text("select v.id, v.codigo, v.pessoas, v.status, s.hora, u.nome, u.telefone from reservas v "
                                     "join reserva_slots s on s.id = v.slot_id left join usuarios u on u.id = v.usuario_id "
                                     "where v.restaurante_id = :r and s.data = :hoje"), {"r": r["id"], "hoje": hoje}).mappings().all()
-            busca = codigo_ou_telefone.strip().upper()
+            busca = str(codigo_ou_telefone or "").strip().upper()[:20]
             achada = next((l for l in linhas if l["codigo"] == busca or
                            (_digitos(busca) and _digitos(l["telefone"]) == _digitos(busca))), None)
             if not achada:
@@ -698,6 +780,9 @@ class Ferramentas:
     def ver_giftback(self, telefone):
         """Saldo de Cashback (Giftback) do cliente neste restaurante e as regras do programa."""
         programa = CASHBACK.get(self.origem["id"])
+        telefone, erro = celular(telefone)
+        if erro:
+            return {"erro": erro}
         with self.banco.connect() as c:
             uid = next((u for u, t in c.execute(text("select id, telefone from usuarios"))
                         if _digitos(telefone) and _digitos(t) == _digitos(telefone)), None)

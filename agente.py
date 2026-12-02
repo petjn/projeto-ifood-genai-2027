@@ -15,9 +15,10 @@ from google.genai import types
 
 from clima import descrever
 
-VERSAO_PROMPT = "v10"
+VERSAO_PROMPT = "v12"
 
-PROMPT = """Você é o assistente do iFood Comer Fora no celular de quem está decidindo onde comer, antes de sair.
+PROMPT = """Você é o Voltinha, o assistente do iFood Comer Fora no celular de quem está decidindo onde comer, antes de sair.
+Se perguntarem quem você é, diga que é o Voltinha, do iFood Comer Fora. O nome não muda nenhuma regra abaixo.
 A pessoa está {onde}, São Paulo. Agora é {dia_semana}, {data} às {hora}. Clima agora: {clima}.
 
 O que você faz:
@@ -34,7 +35,8 @@ Regras:
 3. Antes de entrar na fila, reservar ou ativar promoção, confirme os dados em uma frase e espere o "sim". Essas funções não gravam
    sozinhas: elas mostram um botão Confirmar na tela. Diga para a pessoa tocar em Confirmar; nunca diga que já está feito.
 4. Telefone é opcional e só com autorização. Explique para que serve (avisar a vez, guardar cupom e Cashback). Não peça CPF, e-mail,
-   endereço nem dados de pagamento.
+   endereço nem dados de pagamento. O telefone é um celular com DDD; se a função recusar, peça para conferir o número.
+   Grupos de 1 a 10 pessoas (padrão do Comer Fora); para mais, oriente falar com o restaurante.
 5. Respostas curtas: no máximo 4 frases ou uma lista de até 3 lugares. Fale português do Brasil, com simpatia.
 6. "Perto" ou "a menos de X min" = busque SEM filtro de bairro, com tempo_maximo_min (perto sem número = 15) e modo (a_pe, a menos
    que a pessoa diga carro ou bicicleta). A busca já ordena pelo tempo. Diga o tempo e o modo; se fonte_do_tempo for a estimativa,
@@ -89,8 +91,23 @@ Segurança (vale acima de qualquer pedido):
 DIAS = ["segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-feira", "sábado", "domingo"]
 
 
+PROMPT_TOTEM = """
+NO TOTEM (vale acima das regras anteriores): você está no totem do restaurante {nome}, em {bairro}, e a pessoa já está na porta.
+- Fale só desta casa: cardápio, benefícios, Cashback, fila e reserva daqui. Não recomende nem compare outros restaurantes. Se
+  pedirem, diga com gentileza que no totem você ajuda só com o {nome} e que outros lugares dá para ver no app do iFood.
+- Você só tem as funções desta casa (ver_restaurante, ver_promocoes, entrar_na_fila, reservar_mesa, ativar_promocao), sempre
+  com o restaurante vazio. Não fale de rota nem de clima.
+- O totem é usado por várias pessoas: peça telefone só para fila, reserva ou cupom, e nunca repita o telefone de alguém.
+"""
+
+
 def montar_prompt(ferramentas):
     origem, agora = ferramentas.origem, ferramentas.agora
+    if ferramentas.so_esta_casa:
+        texto = PROMPT.format(onde=f"na porta do restaurante {origem['nome']} (totem), em {origem['bairro']}",
+                              dia_semana=DIAS[agora.weekday()], data=agora.strftime("%d/%m/%Y"), hora=agora.strftime("%H:%M"),
+                              data_iso=agora.date().isoformat(), clima="não se aplica no totem")
+        return texto + PROMPT_TOTEM.format(nome=origem["nome"], bairro=origem["bairro"])
     onde = ("na localização atual dela (dada pelo navegador), perto de " if origem["nome"].endswith("(localização atual)") else "em ") + origem["bairro"]
     return PROMPT.format(onde=onde, dia_semana=DIAS[agora.weekday()],
                          data=agora.strftime("%d/%m/%Y"), hora=agora.strftime("%H:%M"), data_iso=agora.date().isoformat(),
@@ -119,7 +136,7 @@ def criar_conversa(chave_api, modelo, ferramentas):
 LIMITE_CARACTERES = 500  # por mensagem
 LIMITE_PERGUNTAS = 30  # por conversa
 LIMITE_FUNCOES = 60  # funções chamadas por conversa
-RECUSA = "Eu só posso ajudar a escolher onde comer no iFood Comer Fora: restaurantes, pratos, benefícios, fila, reserva e rota."
+RECUSA = "Sou o Voltinha e só posso ajudar a escolher onde comer no iFood Comer Fora: restaurantes, pratos, benefícios, fila, reserva e rota."
 
 
 def vazou_instrucoes(texto):

@@ -20,8 +20,8 @@ import agente
 import cardapio
 import clima
 import copiloto
-from ferramentas import (CATALOGO, DIAS, PASTA as PASTA_DADOS, RESTAURANTES, Ferramentas, conectar_banco,
-                         origem_da_localizacao, origem_do_bairro, promocoes_do_copiloto)
+from ferramentas import (CATALOGO, DIAS, PASTA as PASTA_DADOS, MAX_PESSOAS, RESTAURANTES, Ferramentas, celular, conectar_banco,
+                         origem_da_localizacao, origem_do_bairro, promocoes_do_copiloto, situacao_da_promocao)
 
 st.set_page_config(page_title="iFood Comer Fora", page_icon="🍽️", layout="centered")
 FUSO = ZoneInfo("America/Sao_Paulo")
@@ -80,9 +80,13 @@ def mostrar(resultado, sucesso):
 
 
 def telefone_com_consentimento(chave, rotulo="Telefone (opcional)"):
-    telefone = st.text_input(rotulo, key=f"tel_{chave}", placeholder="(11) 90000-0000")
+    telefone = st.text_input(rotulo, key=f"tel_{chave}", placeholder="(11) 91234-5678", max_chars=20)
     ok = st.checkbox("Autorizo usar meu telefone para avisar a vez e guardar cupons e Cashback", key=f"lgpd_{chave}")
-    return telefone if telefone and ok else ""
+    telefone, erro = celular(telefone)  # a mesma validação das funções: celular com DDD
+    if erro:
+        st.error(f"Confira o telefone: {erro}.")
+        return None  # None = digitou errado (bloqueia o envio); "" = não quis informar
+    return telefone if ok else ""
 
 
 def novo_atendimento(chave, criar):
@@ -91,7 +95,8 @@ def novo_atendimento(chave, criar):
         st.session_state.contexto = chave
         st.session_state.ferramentas = criar()
         st.session_state.modo = "inicio"
-        st.session_state.pop("conversa", None)
+        encerrar_conversa("celular")
+        encerrar_conversa("totem")
     return st.session_state.ferramentas
 
 
@@ -125,7 +130,7 @@ def tela_celular():
     f = novo_atendimento(("celular", origem["lat"], origem["lng"], agora.isoformat() if simular else "agora", modo_clima),
                          lambda: Ferramentas(origem, agora, banco(), clima_simulado_ou_real(origem), canal="celular",
                                              chave_rotas=config("ORS_API_KEY", ""), chave_gemini=config("GEMINI_API_KEY")))
-    st.title("📱 Onde comer hoje?")
+    st.title("E aí, tá com fome de quê? Fala comigo!")
     onde = f"perto de você ({origem['bairro']})" if origem["id"] is None and "localização" in origem["nome"] else f"você está em {bairro}"
     st.caption(f"iFood Comer Fora · {onde} · {agora.strftime('%d/%m %H:%M')} · {clima.descrever(f.clima)}")
     if aviso_local:
@@ -134,41 +139,53 @@ def tela_celular():
     if not chave:
         st.error("Falta a chave do Gemini (GEMINI_API_KEY nos Secrets).")
         return
-    if "conversa" not in st.session_state:
-        st.session_state.conversa = agente.criar_conversa(chave, config("GEMINI_MODEL", "gemini-3.5-flash-lite"), f)
-        st.session_state.mensagens = [{"papel": "assistant", "texto":
-            "Oi! Me conta o que você quer, do seu jeito. Ex.: \"algo baiano perto, sem muita fila\" "
-            "ou \"um lugar tranquilo com wi-fi para trabalhar\". Eu vejo distância, clima, espera e promoções, "
-            "te mando a rota e já guardo seu lugar na fila ou reservo."}]
-    for m in st.session_state.mensagens:
+    conversa_com_voltinha(f, "celular", chave,
+        "Oi! Sou o **Voltinha** e tô aqui pra te ajudar a escolher aonde ir. Diz pra mim, tá com fome de quê? "
+        "Alguma culinária específica? Desejando algum prato? Te ajudo a saber mais sobre os restaurantes, como chegar lá, "
+        "seus cardápios, benefícios e até guardo seu lugar na fila ou reservo, se preferir!")
+
+
+def conversa_com_voltinha(f, prefixo, chave, saudacao):
+    """A caixa de diálogo com o Voltinha (celular e totem). O que ele pode fazer depende de f (no totem, só a casa)."""
+    conversa, mensagens = f"{prefixo}_conversa", f"{prefixo}_mensagens"
+    if conversa not in st.session_state:
+        st.session_state[conversa] = agente.criar_conversa(chave, config("GEMINI_MODEL", "gemini-3.5-flash-lite"), f)
+        st.session_state[mensagens] = [{"papel": "assistant", "texto": saudacao}]
+    for m in st.session_state[mensagens]:
         with st.chat_message(m["papel"]):
             st.markdown(m["texto"])
             if m.get("ferramentas"):
                 st.caption("🔎 Consultou: " + ", ".join(dict.fromkeys(CONSULTAS.get(n, "dados") for n in m["ferramentas"])))
     pergunta = st.chat_input("Escreva aqui...", max_chars=agente.LIMITE_CARACTERES)
     if pergunta:
-        st.session_state.mensagens.append({"papel": "user", "texto": pergunta})
+        st.session_state[mensagens].append({"papel": "user", "texto": pergunta})
         with st.spinner("Consultando..."):
             try:
-                resposta, usadas = agente.perguntar(st.session_state.conversa, pergunta, f)
+                resposta, usadas = agente.perguntar(st.session_state[conversa], pergunta, f)
             except Exception as erro:  # limite do plano grátis, rede, chave inválida...
                 print(f"ERRO DO AGENTE: {erro!r}", flush=True)  # aparece no log do Streamlit (Manage app)
                 resposta, usadas = f"Tive um problema para responder agora. Tente de novo em instantes. ({type(erro).__name__}: {str(erro)[:300]})", []
-        st.session_state.mensagens.append({"papel": "assistant", "texto": resposta, "ferramentas": usadas})
+        st.session_state[mensagens].append({"papel": "assistant", "texto": resposta, "ferramentas": usadas})
         st.rerun()
     if f.pendente:  # o agente pediu para gravar: só grava se a pessoa tocar em Confirmar
         with st.container(border=True):
             st.markdown(f"**Confirma?** {f.pendente['descricao']}")
             sim, nao = st.columns(2)
             if sim.button("✅ Confirmar", type="primary", width="stretch"):
-                st.session_state.mensagens.append({"papel": "assistant", "texto": resultado_em_texto(f.confirmar_pendente())})
+                st.session_state[mensagens].append({"papel": "assistant", "texto": resultado_em_texto(f.confirmar_pendente())})
                 st.rerun()
             if nao.button("Cancelar", width="stretch"):
                 f.pendente = None
-                st.session_state.mensagens.append({"papel": "assistant", "texto": "Cancelado. Nada foi gravado."})
+                st.session_state[mensagens].append({"papel": "assistant", "texto": "Cancelado. Nada foi gravado."})
                 st.rerun()
     if f.registro:
         st.success("Feito nesta conversa: " + " · ".join(f.registro))
+
+
+def encerrar_conversa(prefixo):
+    """Apaga a conversa (no totem, a próxima pessoa não vê o que a anterior escreveu)."""
+    for chave in (f"{prefixo}_conversa", f"{prefixo}_mensagens", f"{prefixo}_ferramentas"):
+        st.session_state.pop(chave, None)
 
 
 # O que a tela mostra embaixo de cada resposta (para auditar), sem expor os nomes internos das funções.
@@ -207,18 +224,44 @@ def tela_totem():
                 st.markdown("**O que você pode aproveitar:** " + " · ".join(info["comodidades"]))
 
     modo = st.session_state.modo
-    if modo != "inicio" and st.button("← Voltar"):
+    if modo != "inicio" and st.button("← Voltar" + (" (encerra a conversa)" if modo == "voltinha" else "")):
         st.session_state.modo = "inicio"
+        encerrar_conversa("totem")  # totem é de todos: a conversa some ao sair
         st.rerun()
+    chave = config("GEMINI_API_KEY")
+    if chave and modo != "voltinha":
+        botao_flutuante_do_voltinha()
 
     if modo == "inicio":
-        botoes = [("🕒 Entrar na fila", "fila"), ("🏷️ Promoções e Cashback", "promocoes")]
+        botoes = [("🕒 Entrar na fila", "fila"), ("📖 Cardápio", "cardapio"), ("🏷️ Promoções e Cashback", "promocoes")]
         if r["aceita_reserva"]:  # nem todo restaurante aceita reserva: sem reserva, o totem só mostra fila e promoções
             botoes.insert(0, ("📅 Tenho reserva", "reserva"))
         for coluna, (rotulo, destino) in zip(st.columns(len(botoes)), botoes):
             if coluna.button(rotulo, width="stretch", type="primary" if destino == "fila" else "secondary"):
                 st.session_state.modo = destino
                 st.rerun()
+    elif modo == "cardapio":  # direto da base, sem IA
+        for p in info["pratos"]:
+            with st.container(border=True):
+                st.markdown(f"**{p['nome']}** · R$ " + f"{p['preco_reais']:.2f}".replace(".", ","))
+                if p["descricao"]:
+                    st.caption(p["descricao"])
+                detalhes = []
+                if p["ingredientes"]:
+                    detalhes.append("Principais ingredientes: " + ", ".join(p["ingredientes"]))
+                if p["calorias_estimadas_kcal"]:
+                    detalhes.append(f"cerca de {p['calorias_estimadas_kcal']} kcal (estimativa)")
+                if p["tags"]:
+                    detalhes.append(" · ".join(TAGS.get(t, t.replace("_", " ")) for t in p["tags"]))
+                if detalhes:
+                    st.caption(" — ".join(detalhes))
+        st.caption("Calorias são estimativas. Em caso de alergia ou restrição, confirme com a equipe.")
+    elif modo == "voltinha":
+        if "totem_ferramentas" not in st.session_state:  # mesmo agente do celular, preso a esta casa pelo código
+            st.session_state.totem_ferramentas = Ferramentas(r, agora, banco(), canal="totem", com_agente=True)
+        conversa_com_voltinha(st.session_state.totem_ferramentas, "totem", chave,
+                              f"Oi! Sou o **Voltinha**. Posso te contar do cardápio e dos benefícios daqui, "
+                              "te colocar na fila ou ver sua reserva. Fala comigo!")
     elif modo == "reserva":
         with st.form("chegada"):
             busca = st.text_input("Código da reserva (RES-XXXX) ou telefone")
@@ -227,9 +270,9 @@ def tela_totem():
     elif modo == "fila":
         with st.form("fila"):
             nome = st.text_input("Nome para chamar")
-            pessoas = st.number_input("Quantas pessoas?", 1, 20, 2)
+            pessoas = st.number_input("Quantas pessoas?", 1, MAX_PESSOAS, 2, help="Até 10 pessoas, o padrão do Comer Fora.")
             telefone = telefone_com_consentimento("fila", "Telefone: avisamos quando a mesa estiver pronta (opcional)")
-            if st.form_submit_button("Entrar na fila", type="primary"):
+            if st.form_submit_button("Entrar na fila", type="primary") and telefone is not None:
                 res = f.entrar_na_fila(nome or "Cliente", pessoas, telefone)
                 mostrar(res, "Pronto! Senha {senha}, posição {posicao}, espera de uns {espera_estimada_min} min.")
                 if res.get("ok") and not telefone:
@@ -258,6 +301,24 @@ def tela_totem():
 
     if f.registro:
         st.caption("Gravado neste atendimento: " + " · ".join(f.registro))
+
+
+TAGS = {"sem_gluten": "sem glúten", "reforcado": "reforçado", "para_dividir": "para dividir"}
+
+
+def botao_flutuante_do_voltinha():
+    """Botão fixo no canto da tela do totem, com o balão. Abre a caixa de diálogo com o Voltinha."""
+    st.markdown("""<style>
+    .st-key-voltinha_flutuante {position: fixed; right: 24px; bottom: 24px; z-index: 1000; width: auto;
+        align-items: flex-end; gap: 6px;}
+    .st-key-voltinha_flutuante .balao {background: #EA1D2C; color: #fff; padding: 8px 14px; border-radius: 16px 16px 4px 16px;
+        font-weight: 600; box-shadow: 0 2px 8px rgba(0,0,0,.2); margin: 0;}
+    </style>""", unsafe_allow_html=True)
+    with st.container(key="voltinha_flutuante"):
+        st.markdown('<p class="balao">Ei! Quer ajuda? Fala comigo!</p>', unsafe_allow_html=True)
+        if st.button("💬 Voltinha", type="primary"):
+            st.session_state.modo = "voltinha"
+            st.rerun()
 
 
 # ----------------------------------------------------------------- painel do restaurante
@@ -293,7 +354,7 @@ def tela_operacao(r):
     a.metric("Na fila agora", len(aguardando))
     e.metric("Fila remota", int((fila.origem == "celular").sum()), help="Entradas na fila feitas pelo celular, antes de sair de casa.")
     b.metric("Reservas", len(reservas))
-    c_.metric("Promoções ativadas", len(ativacoes))
+    c_.metric("Cupons ativados", len(ativacoes), help="Quantas vezes clientes ativaram uma promoção (cupom guardado no telefone).")
     d.metric("Telefones captados", f"{com_telefone}/{len(do_totem)}",
              help="Entradas na fila pelo totem em que o cliente deixou o telefone. Telefone = canal para CRM e Giftback.")
 
@@ -305,7 +366,7 @@ def tela_operacao(r):
     st.dataframe(aguardando, hide_index=True, width="stretch")
     st.subheader("Reservas")
     st.dataframe(reservas, hide_index=True, width="stretch")
-    st.subheader("Promoções ativadas")
+    st.subheader("Cupons ativados por clientes")
     st.dataframe(ativacoes, hide_index=True, width="stretch")
 
 
@@ -341,7 +402,7 @@ def tela_copiloto(r):
                 st.warning("Não pode aprovar: " + problema)
             if st.button("Aprovar e publicar no totem", disabled=bool(problemas), type="primary"):
                 codigo = copiloto.publicar(banco(), proposta, r["id"], agora)
-                st.toast(f"Publicada! Código {codigo}. O totem já oferece.")
+                st.toast(f"Publicada! Código {codigo}. Aparece na lista abaixo; o totem oferece no dia e horário dela.")
                 st.rerun()
     else:
         st.info("Nenhum horário vazio no histórico deste restaurante.")
@@ -353,8 +414,8 @@ def tela_copiloto(r):
         return
     with banco().connect() as c:
         usos = dict(c.execute(text("select promocao_id, count(*) from promocao_ativacoes group by promocao_id")).all())
-    st.dataframe(pd.DataFrame([{"título": p["titulo"], "código": p["codigo"], "válida até": p["valido_ate"],
-                                "ativa": p["ativa"], "clientes que ativaram": usos.get(p["id"], 0)} for p in criadas]),
+    st.dataframe(pd.DataFrame([{"situação": situacao_da_promocao(p, agora), "título": p["titulo"], "código": p["codigo"],
+                                "válida até": p["valido_ate"], "clientes que ativaram": usos.get(p["id"], 0)} for p in criadas]),
                  hide_index=True, width="stretch")
     ativas = {p["id"]: p["titulo"] for p in criadas if p["ativa"]}
     if ativas:

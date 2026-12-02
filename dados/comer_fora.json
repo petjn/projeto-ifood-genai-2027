@@ -127,7 +127,7 @@
   },
   {
    "id": "r003",
-   "nome": "Forno do Bixiga Velho",
+   "nome": "Forno Lenha Antiga",
    "culinaria": "Pizzaria",
    "descricao": "Pizzaria tradicional de forno a lenha, ambiente barulhento e acolhedor.",
    "bairro": "Bela Vista",
@@ -278,7 +278,7 @@
   },
   {
    "id": "r006",
-   "nome": "Kaiju Izakaya",
+   "nome": "Izakaya Hoshi",
    "culinaria": "Japonesa",
    "descricao": "Izakaya descontraído com petiscos japoneses, saquê e balcão.",
    "bairro": "Liberdade",
@@ -534,7 +534,7 @@
   },
   {
    "id": "r011",
-   "nome": "Quintal Mineiro Uai Sô",
+   "nome": "Quintal Mineiro",
    "culinaria": "Mineira",
    "descricao": "Casarão com quintal, fogão a lenha e cachaças mineiras.",
    "bairro": "Perdizes",
@@ -1032,7 +1032,7 @@
   },
   {
    "id": "r021",
-   "nome": "Taquería La Calaca Feliz",
+   "nome": "Taquería Maíz Azul",
    "culinaria": "Mexicana",
    "descricao": "Taquería colorida com tortilhas de milho feitas na casa.",
    "bairro": "Pinheiros",
@@ -1083,7 +1083,7 @@
   },
   {
    "id": "r022",
-   "nome": "Ceviche Pachamama",
+   "nome": "Cevichería Costa Verde",
    "culinaria": "Peruana",
    "descricao": "Cozinha peruana nikkei e criolla com pisco sour.",
    "bairro": "Pinheiros",
@@ -2343,7 +2343,7 @@
   },
   {
    "id": "r047",
-   "nome": "Tapiocaria Xique-Xique",
+   "nome": "Tapiocaria Aroeira",
    "culinaria": "Nordestina",
    "descricao": "Tapiocas, cuscuz e cafés regionais em uma casa descontraída.",
    "bairro": "Perdizes",

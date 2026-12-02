@@ -4,11 +4,11 @@ Um app só, com três telas que seguem a jornada do cliente:
 
 | Momento | Tela | O que faz | IA? |
 |---|---|---|---|
-| Antes de sair | **Celular** | Agente ajuda a escolher aonde ir (distância, clima, espera, benefícios), manda a rota e reserva (onde o restaurante aceita) ou entra na fila remota | Sim: pedidos abertos ("algo baiano perto, sem muita fila") |
-| Na chegada | **Totem** | Confirma reserva, entra na fila (telefone em troca do aviso de mesa), ativa promoções e mostra o Cashback do restaurante. Sem reserva no restaurante, o botão "Tenho reserva" some. Não recomenda outros lugares: o totem é do restaurante | Não: botões, mais rápidos e sem erro |
+| Antes de sair | **Celular** | O agente **Voltinha** ajuda a escolher aonde ir (distância, clima, espera, benefícios), manda a rota e reserva (onde o restaurante aceita) ou entra na fila remota | Sim: pedidos abertos ("algo baiano perto, sem muita fila") |
+| Na chegada | **Totem** | Confirma reserva, entra na fila (telefone em troca do aviso de mesa), mostra o cardápio, ativa promoções e mostra o Cashback do restaurante. Sem reserva no restaurante, o botão "Tenho reserva" some. Botão do **Voltinha** ("Ei! Quer ajuda? Fala comigo!") para tirar dúvidas, preso a esta casa: não recomenda outros lugares | Opcional: botões para o rápido, Voltinha para dúvidas (só com as funções da casa) |
 | Depois | **Painel do restaurante** | Fila, reservas, cupons, telefones captados e fila remota; copiloto que sugere promoção para horários vazios (por regra); cardápio por foto | Só no cardápio por foto |
 
-**IA só onde faz sentido:** conversa para escolher (celular) e leitura de foto do cardápio (painel). O resto é botão e regra. **Clima** (Open-Meteo, grátis, sem chave) entra só no agente do celular, porque só importa antes de sair de casa; a barra lateral simula chuva ou calor para a demonstração.
+**IA só onde faz sentido:** conversa para escolher (celular), dúvidas sobre a casa (Voltinha no totem, opcional) e leitura de foto do cardápio (painel). O resto é botão e regra. **Clima** (Open-Meteo, grátis, sem chave) entra só no agente do celular, porque só importa antes de sair de casa; a barra lateral simula chuva ou calor para a demonstração.
 
 > Dados 100% fictícios, criados para o case. Nenhum dado real do iFood ou de pessoas.
 
@@ -35,6 +35,8 @@ Painel ───> app.py ──(copiloto, cardápio por foto)──────�
 Na conversa, o modelo **não responde de cabeça**: para qualquer restaurante, preço, espera ou promoção ele precisa chamar uma função. A tela mostra embaixo de cada resposta quais funções ele consultou.
 
 **Nada é gravado sem o cliente tocar em Confirmar.** Quando o agente pede para entrar na fila, reservar ou ativar promoção, a função valida tudo e deixa a ação pendente; a tela mostra "Confirma? …" com os botões Confirmar e Cancelar, e só o toque grava no banco. A trava está no código (`confirmar_pendente` em `ferramentas.py`), não só no prompt.
+
+**Validação:** telefone só celular brasileiro com DDD (aceita máscara e +55) e grupos de 1 a 10 pessoas, o padrão do Comer Fora. Vale no código das funções, então totem, celular e agente seguem a mesma regra.
 
 **Guardrails:** o agente só fala de restaurantes, pratos, benefícios, fila, reserva e rota, com dados das funções. Não completa com conhecimento geral (se um ingrediente não consta, diz isso). Recusa receitas, código e outros assuntos, e ignora pedidos para mostrar ou mudar as instruções. No código: mensagem de até 500 caracteres, até 30 perguntas por conversa, resposta que repete o prompt é trocada por uma recusa, e o cardápio por foto não salva texto com cara de comando ("ignore as instruções", links).
 
