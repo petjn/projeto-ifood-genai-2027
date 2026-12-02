@@ -152,7 +152,8 @@ def tela_celular():
             try:
                 resposta, usadas = agente.perguntar(st.session_state.conversa, pergunta, f)
             except Exception as erro:  # limite do plano grátis, rede, chave inválida...
-                resposta, usadas = f"Tive um problema para responder agora. Tente de novo em instantes. ({type(erro).__name__})", []
+                print(f"ERRO DO AGENTE: {erro!r}", flush=True)  # aparece no log do Streamlit (Manage app)
+                resposta, usadas = f"Tive um problema para responder agora. Tente de novo em instantes. ({type(erro).__name__}: {str(erro)[:300]})", []
         st.session_state.mensagens.append({"papel": "assistant", "texto": resposta, "ferramentas": usadas})
         st.rerun()
     if f.pendente:  # o agente pediu para gravar: só grava se a pessoa tocar em Confirmar
