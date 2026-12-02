@@ -465,7 +465,8 @@ class Ferramentas:
                             apenas_abertos: bool = True, comodidades: list[Comodidade] = [],
                             ambiente: list[Ambiente] = [], pedido: str = "",
                             beneficio: Beneficio = QUALQUER, modo: Modo = "a_pe", tempo_maximo_min: int = 0) -> list:
-        """Busca restaurantes do iFood Comer Fora. Use para qualquer recomendação.
+        """Busca restaurantes do iFood Comer Fora. Use para recomendar lugares por culinária, bairro, preço, benefício,
+        comodidade ou ambiente. Para um prato ou ingrediente específico, use buscar_prato.
 
         Args:
             culinaria: tipo de comida, ex.: Baiana, Nordestina, Japonesa, Pizzaria. "qualquer" = todas. Para um prato específico, use buscar_prato.
@@ -688,7 +689,7 @@ class Ferramentas:
 
         Args:
             nome: nome para chamar o grupo.
-            pessoas: número de pessoas (1 a 10).
+            pessoas: número de pessoas que a pessoa disse (1 a 10). Nunca suponha.
             telefone: opcional; só com autorização do cliente, para avisar quando a mesa estiver pronta.
             restaurante: nome ou id. Vazio = o restaurante onde a pessoa está, se ela estiver num totem.
         """
@@ -730,9 +731,9 @@ class Ferramentas:
         Args:
             nome: nome da reserva.
             pessoas: número de pessoas (1 a 10; de 7 a 10, o restaurante junta duas mesas).
-            data: AAAA-MM-DD.
-            hora: HH:MM.
-            telefone: opcional; só com autorização do cliente.
+            data: dia da reserva no formato AAAA-MM-DD, ex.: 2026-12-03.
+            hora: horário no formato HH:MM (24 h), ex.: 20:00.
+            telefone: opcional; celular com DDD, ex.: (11) 91234-5678. Só com autorização do cliente.
             restaurante: nome ou id. Vazio = o restaurante onde a pessoa está, se ela estiver num totem.
         """
         r = self._achar(restaurante)
@@ -783,7 +784,7 @@ class Ferramentas:
 
         Args:
             codigo: código da promoção (veio de ver_promocoes).
-            telefone: telefone do cliente.
+            telefone: celular do cliente com DDD, ex.: (11) 91234-5678.
             nome: nome do cliente, se ele disse.
             pessoas: tamanho do grupo, se ele disse.
         """

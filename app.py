@@ -509,12 +509,12 @@ def tela_copiloto(r):
             st.rerun()
 
 
-# Cardápios de exemplo para testar a leitura por foto (imagens fictícias em dados/; um deles tem 2 páginas).
+# Versões do cardápio da Varanda Rio Vermelho para ver a troca acontecer no totem (imagens fictícias em dados/).
 EXEMPLOS_DE_CARDAPIO = {
-    "Varanda Rio Vermelho · baiana · 1 página": ["cardapio_exemplo.jpg"],
-    "Padoca Fermento Bom · padaria · 1 página": ["cardapio_padoca.jpg"],
-    "Cozinha Cariri · nordestina · 2 páginas": ["cardapio_cariri_1.jpg", "cardapio_cariri_2.jpg"],
-    "Tapiocaria Aroeira · tapiocas, com kcal · 1 página": ["cardapio_aroeira.jpg"],
+    "1. Cardápio atual (1 página)": ["cardapio_exemplo.jpg"],
+    "2. Preços novos (mesmos pratos, 1 página)": ["cardapio_varanda_precos.jpg"],
+    "3. Cardápio de verão (pratos novos e removidos, 1 página)": ["cardapio_varanda_verao.jpg"],
+    "4. Cardápio completo (2 páginas)": ["cardapio_varanda_completo_1.jpg", "cardapio_varanda_completo_2.jpg"],
 }
 
 
@@ -525,7 +525,10 @@ def tela_cardapio(r):
     chave = config("GEMINI_API_KEY")
     fotos = st.file_uploader("Fotos do cardápio (pode mandar várias páginas)", type=["jpg", "jpeg", "png"],
                              accept_multiple_files=True)
-    exemplo = st.selectbox("Ou use um cardápio de exemplo (fictício)", ["Nenhum"] + list(EXEMPLOS_DE_CARDAPIO))
+    exemplo = st.selectbox("Ou use um cardápio de exemplo da Varanda Rio Vermelho (fictício)", ["Nenhum"] + list(EXEMPLOS_DE_CARDAPIO),
+                           help="Leia e salve um, veja o cardápio no totem da Varanda, depois troque por outro.")
+    if exemplo != "Nenhum" and r["id"] != "r043":
+        st.caption("Dica: os exemplos são da Varanda Rio Vermelho. Escolha ela em Restaurante para ver a troca no totem dela.")
     if exemplo != "Nenhum":
         imagens = [((PASTA_DADOS / arquivo).read_bytes(), "image/jpeg") for arquivo in EXEMPLOS_DE_CARDAPIO[exemplo]]
     else:
