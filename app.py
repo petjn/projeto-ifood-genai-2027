@@ -144,8 +144,8 @@ def tela_celular():
         with st.chat_message(m["papel"]):
             st.markdown(m["texto"])
             if m.get("ferramentas"):
-                st.caption("🔎 Consultou: " + ", ".join(m["ferramentas"]))
-    pergunta = st.chat_input("Escreva aqui...")
+                st.caption("🔎 Consultou: " + ", ".join(dict.fromkeys(CONSULTAS.get(n, "dados") for n in m["ferramentas"])))
+    pergunta = st.chat_input("Escreva aqui...", max_chars=agente.LIMITE_CARACTERES)
     if pergunta:
         st.session_state.mensagens.append({"papel": "user", "texto": pergunta})
         with st.spinner("Consultando..."):
@@ -169,6 +169,11 @@ def tela_celular():
                 st.rerun()
     if f.registro:
         st.success("Feito nesta conversa: " + " · ".join(f.registro))
+
+
+# O que a tela mostra embaixo de cada resposta (para auditar), sem expor os nomes internos das funções.
+CONSULTAS = {"buscar_restaurantes": "restaurantes", "buscar_prato": "cardápios", "ver_restaurante": "detalhes do restaurante",
+             "ver_promocoes": "promoções", "entrar_na_fila": "fila", "reservar_mesa": "reservas", "ativar_promocao": "cupons"}
 
 
 def resultado_em_texto(res):

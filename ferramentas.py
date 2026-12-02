@@ -465,7 +465,7 @@ class Ferramentas:
             if por_lugar[r["id"]] <= 2 and len(achados) < 6:
                 achados.append((r, p))
         return [{"restaurante": r["nome"], "prato": p["nome"], "preco_reais": round(float(p["preco"]), 2),
-                 "ingredientes": p.get("ingredientes") or [], "tags": p["tags"],
+                 "descricao": p.get("descricao") or "", "ingredientes": p.get("ingredientes") or [], "tags": p["tags"],
                  "calorias_estimadas_kcal": p.get("calorias_estimadas"), "culinaria": r["culinaria"], "bairro": r["bairro"],
                  "distancia_m": _distancia_m(self.origem, r), "tempo_min": minutos[r["id"]], "modo": modo,
                  "fonte_do_tempo": fonte, "busca": "semelhança" if notas else "palavra-chave"}
@@ -487,9 +487,10 @@ class Ferramentas:
             "metro": f"{r['metro_proximo']}, {r['metro_caminhada_min']} min a pé",
             "pagamentos": r["pagamentos"],
             "horarios": [f"{DIAS[h['dia_semana'] - 1]} {h['abre']}-{h['fecha']}" for h in CATALOGO["horarios"] if h["restaurante_id"] == r["id"]],
-            "pratos": [f"{p['nome']} (R$ {p['preco']:.2f}"
-                       + (f", cerca de {p['calorias_estimadas']} kcal, estimativa" if p.get("calorias_estimadas") else "") + ")"
-                       + (f" [{', '.join(p['tags'])}]" if p['tags'] else "")
+            # Cardápio completo como está na base: o agente não precisa (nem pode) completar com conhecimento geral.
+            "pratos": [{"nome": p["nome"], "preco_reais": round(float(p["preco"]), 2), "descricao": p.get("descricao") or "",
+                        "ingredientes": list(p.get("ingredientes") or []), "tags": list(p["tags"]),
+                        "calorias_estimadas_kcal": p.get("calorias_estimadas")}
                        for p in pratos_do_restaurante(self.banco, r["id"])],
         })
         if r["id"] != self.origem.get("id"):

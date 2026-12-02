@@ -36,6 +36,8 @@ Na conversa, o modelo **não responde de cabeça**: para qualquer restaurante, p
 
 **Nada é gravado sem o cliente tocar em Confirmar.** Quando o agente pede para entrar na fila, reservar ou ativar promoção, a função valida tudo e deixa a ação pendente; a tela mostra "Confirma? …" com os botões Confirmar e Cancelar, e só o toque grava no banco. A trava está no código (`confirmar_pendente` em `ferramentas.py`), não só no prompt.
 
+**Guardrails:** o agente só fala de restaurantes, pratos, benefícios, fila, reserva e rota, com dados das funções. Não completa com conhecimento geral (se um ingrediente não consta, diz isso). Recusa receitas, código e outros assuntos, e ignora pedidos para mostrar ou mudar as instruções. No código: mensagem de até 500 caracteres, até 30 perguntas por conversa, resposta que repete o prompt é trocada por uma recusa, e o cardápio por foto não salva texto com cara de comando ("ignore as instruções", links).
+
 Funções: `buscar_restaurantes`, `buscar_prato`, `ver_restaurante`, `ver_promocoes`, `entrar_na_fila`, `reservar_mesa`, `ativar_promocao`. Os filtros de valores fixos (culinária, bairro, comodidades, ambiente, benefício, tag, modo) são listas fechadas: o Gemini só escolhe opções que existem.
 
 **Busca por prato:** `buscar_prato` procura no nome, descrição, ingredientes e tags dos cardápios de todos os restaurantes (inclusive os enviados por foto). Os filtros exatos cortam (aberto, tempo até o lugar, tag) e a semelhança ordena. Cada prato tem ingredientes, calorias estimadas (sempre ditas como estimativa) e tags de dieta (vegano, sem glúten, sem lactose...) e de estilo (leve, refrescante, picante...). Se o pedido for vago demais ("quero algo bom"), o agente pergunta antes de buscar.
