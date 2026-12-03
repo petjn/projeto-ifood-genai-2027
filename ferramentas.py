@@ -246,6 +246,42 @@ def horario_foi_dito(falas):
     return any(re.search(padrao, f.lower()) for f in falas for padrao in HORARIOS)
 
 
+_NUMEROS = {"uma": 1, "duas": 2, "tres": 3, "três": 3, "quatro": 4, "cinco": 5, "seis": 6, "sete": 7, "oito": 8, "nove": 9,
+            "dez": 10, "onze": 11, "doze": 12}
+
+
+def horas_ditas(falas):
+    """Horários que a pessoa disse, como "HH:MM" ("às 8" vale 08:00 e 20:00; "8 da noite" = 20:00; "19h30" = 19:30;
+    "meio-dia" = 12:00). A reserva só aceita um destes ou um horário livre oferecido antes da última fala dela."""
+    horas = set()
+    num = r"([01]?\d|2[0-3]|uma|duas|tr[eê]s|quatro|cinco|seis|sete|oito|nove|dez|onze|doze)"
+    for fala in falas:
+        t = fala.lower()
+        if re.search(r"\bmei[oa][- ]dia\b", t):
+            horas.add("12:00")
+        if re.search(r"\bmei[oa][- ]noite\b", t):
+            horas.add("00:00")
+        achados = re.finditer(
+            rf"\b{num}\s*(?:(?::|h)\s*([0-5]\d)\b|(h|hs|horas?)\b|(?=\s+e meia\b|\s+da\s+(?:manh|tarde|noite)))"
+            rf"(\s+e meia)?(?:\s+da\s+(manh[aã]|tarde|noite))?", t)
+        for m in achados:
+            h = int(m.group(1)) if m.group(1).isdigit() else _NUMEROS[m.group(1)]
+            minuto = m.group(2) or ("30" if m.group(4) else "00")
+            periodo = m.group(5) or ""
+            if periodo.startswith(("tarde", "noite")) and h < 12:
+                opcoes = [h + 12]
+            elif periodo.startswith("manh") or h >= 13 or h == 0:
+                opcoes = [h]
+            else:
+                opcoes = [h, (h + 12) % 24]  # "às 8" ou "8h": de manhã ou de noite
+            horas.update(f"{x:02d}:{minuto}" for x in opcoes)
+        for m in re.finditer(rf"\b(?:[àa]s|pras|pelas?|umas|l[aá] pelas?)\s+{num}\b(?!\s*(?:pessoas?|adultos?|lugares|mesas?|de n[oó]s|h\b|hs\b|horas?\b|:))(\s+e meia)?", t):
+            h = int(m.group(1)) if m.group(1).isdigit() else _NUMEROS[m.group(1)]
+            minuto = "30" if m.group(2) else "00"
+            horas.update(f"{x:02d}:{minuto}" for x in ([h] if h >= 13 or h == 0 else [h, (h + 12) % 24]))
+    return horas
+
+
 SEMANA = ["segunda", "terca", "quarta", "quinta", "sexta", "sabado", "domingo"]
 
 
@@ -381,10 +417,10 @@ class Ferramentas:
     def lista(self):
         """As funções que o modelo pode chamar. No totem, só as da própria casa (sem busca de outros restaurantes)."""
         if self.so_esta_casa:
-            return [self.ver_restaurante, self.ver_promocoes, self.entrar_na_fila, self.reservar_mesa, self.ver_reserva,
+            return [self.ver_restaurante, self.ver_promocoes, self.entrar_na_fila, self.reservar_mesa, self.horarios_livres, self.ver_reserva,
                     self.fazer_checkin, self.cancelar_reserva, self.sair_da_fila, self.ativar_promocao]
         return [self.buscar_restaurantes, self.buscar_prato, self.ver_restaurante, self.ver_promocoes,
-                self.entrar_na_fila, self.reservar_mesa, self.ver_reserva, self.cancelar_reserva, self.sair_da_fila, self.ativar_promocao,
+                self.entrar_na_fila, self.reservar_mesa, self.horarios_livres, self.ver_reserva, self.cancelar_reserva, self.sair_da_fila, self.ativar_promocao,
                 self.mostrar_no_mapa]
 
     # ---------- confirmação na tela (o modelo não vê)
@@ -870,8 +906,10 @@ class Ferramentas:
         # A hora também é da pessoa: ou ela disse, ou escolheu entre horários livres que você ofereceu antes da última fala dela.
         oferecidos, oferecidos_em = getattr(self, "horarios_oferecidos", ([], 0))
         escolheu_oferecido = hora in oferecidos and falas is not None and len(falas) > oferecidos_em
-        if falas is not None and not horario_foi_dito(falas) and not escolheu_oferecido:
-            return {"erro": "a pessoa ainda não disse o horário: pergunte que horas ela quer, não escolha por ela"}
+        if falas is not None and not escolheu_oferecido and hora not in horas_ditas(falas):
+            if not horario_foi_dito(falas):
+                return {"erro": "a pessoa ainda não disse o horário: pergunte que horas ela quer, não escolha por ela"}
+            return {"erro": f"a pessoa não pediu {hora}: use o horário que ela disse; se ela quer saber os livres, use horarios_livres"}
         # O dia também: "às 20h" sozinho não diz se é hoje ou outro dia.
         if falas is not None:
             ditos = dias_ditos(falas, self.agora)
@@ -886,15 +924,8 @@ class Ferramentas:
             return {"erro": f"{data[8:10]}/{data[5:7]} às {hora} já passou (agora é {self.agora.strftime('%d/%m %H:%M')}): "
                             "diga isso e pergunte outro horário ou outro dia"}
 
-        def mesas(p):  # de 7 a 10 pessoas: junta uma mesa de 6 com uma de 4
-            return [2] if p <= 2 else [4] if p <= 4 else [6] if p <= 6 else [6, 4]
-
         def livres(slot):
-            with self.banco.connect() as c:
-                usadas = c.execute(text("select pessoas from reservas where slot_id = :s and status in ('confirmada', 'chegou')"),
-                                   {"s": slot["id"]}).scalars().all()
-            ocupadas = [m for p in usadas for m in mesas(p)]
-            return min(slot[f"mesas_{m}_livres"] - ocupadas.count(m) for m in mesas(pessoas))
+            return self._mesas_livres(slot, pessoas)
 
         slots = [s for s in CATALOGO["reserva_slots"] if s["restaurante_id"] == r["id"] and s["data"] == data]
         slot = next((s for s in slots if s["hora"] == hora), None)
@@ -916,6 +947,41 @@ class Ferramentas:
                        "cod": codigo, "c": self.agora.isoformat(), "canal": self.canal})
         self.registro.append(f"Reserva: {nome} ({pessoas}p) em {r['nome']}, {data} {hora}")
         return {"ok": True, "codigo": codigo, "restaurante": r["nome"], "data": data, "hora": hora, "pessoas": pessoas}
+
+    def horarios_livres(self, data: str, pessoas: int = 2, restaurante: str = "") -> dict:
+        """Horários com mesa livre para reservar num dia. Use quando a pessoa perguntar que horários estão disponíveis.
+        Só lê, não reserva nada.
+
+        Args:
+            data: dia no formato AAAA-MM-DD, ex.: 2026-12-03.
+            pessoas: número de pessoas (1 a 10). Se ainda não souber, use 2.
+            restaurante: nome ou id. Vazio = o restaurante onde a pessoa está, se ela estiver num totem.
+        """
+        r = self._achar(restaurante)
+        if not r:
+            return {"erro": self._nao_achei(restaurante)}
+        if not r["aceita_reserva"]:
+            return {"erro": f"{r['nome']} não aceita reserva; ofereça a fila"}
+        pessoas, erro = numero_de_pessoas(pessoas)
+        if erro:
+            return {"erro": erro}
+        agora_txt = self.agora.strftime("%Y-%m-%d %H:%M")
+        slots = [s for s in CATALOGO["reserva_slots"] if s["restaurante_id"] == r["id"] and s["data"] == data
+                 and f"{data} {s['hora']}" > agora_txt]
+        livres = [s["hora"] for s in slots if self._mesas_livres(s, pessoas) > 0]
+        self.horarios_oferecidos = (livres, len(getattr(self, "falas", None) or []))  # a pessoa pode escolher um destes
+        return {"restaurante": r["nome"], "data": data, "pessoas": pessoas, "horarios_livres": livres,
+                "aviso": "" if livres else "nenhum horário livre nesse dia; ofereça outro dia ou a fila"}
+
+    def _mesas_livres(self, slot, pessoas):
+        """Mesas que sobram num horário para esse tamanho de grupo (de 7 a 10 pessoas, junta uma mesa de 6 com uma de 4)."""
+        def mesas(p):
+            return [2] if p <= 2 else [4] if p <= 4 else [6] if p <= 6 else [6, 4]
+        with self.banco.connect() as c:
+            usadas = c.execute(text("select pessoas from reservas where slot_id = :s and status in ('confirmada', 'chegou')"),
+                               {"s": slot["id"]}).scalars().all()
+        ocupadas = [m for p in usadas for m in mesas(p)]
+        return min(slot[f"mesas_{m}_livres"] - ocupadas.count(m) for m in mesas(pessoas))
 
     def ver_reserva(self, codigo: str) -> dict:
         """Consulta uma reserva pelo código que a pessoa informar (ex.: RES-E735). Só lê, não muda nada.

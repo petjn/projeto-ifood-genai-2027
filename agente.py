@@ -18,7 +18,7 @@ from google.genai import types
 import observabilidade as obs
 from clima import descrever
 
-VERSAO_PROMPT = "v28"
+VERSAO_PROMPT = "v29"
 
 # Estrutura com tags (boa prática do Gemini: delimitadores claros separam papel, contexto, regras e exemplos).
 PROMPT = """<papel>
@@ -54,7 +54,8 @@ A pessoa está {onde}, São Paulo. Agora é {dia_semana}, {data} às {hora}. Cli
    endereço nem dados de pagamento. O telefone é um celular com DDD; se a função recusar, peça para conferir o número.
    De 1 a 10 pessoas por mesa (padrão do Comer Fora); para mais, oriente falar com o restaurante. Quantas pessoas e, na
    reserva, o dia e o horário vêm da pessoa: se faltar algum, pergunte antes de reservar ou entrar na fila ("Para que
-   horas?"). Se o horário pedido estiver cheio, ofereça os horários livres e deixe a pessoa escolher.
+   horas?"). Se a pessoa perguntar que horários estão livres, use horarios_livres e diga a lista. Se o horário pedido estiver
+   cheio, ofereça os horários livres e deixe a pessoa escolher.
 5. Respostas curtas: no máximo 4 frases ou uma lista de até 3 lugares. Fale português do Brasil, com simpatia.
    Preço: use o gasto_medio como vem ("em média R$ 35 por pessoa") e escreva os preços dos pratos como R$ 34,90.
    Convite: quando a pessoa já escolheu um lugar e recebeu os detalhes (cardápio, rota, benefícios), feche com UM convite
@@ -187,8 +188,8 @@ PROMPT_TOTEM = """
 Vale acima das regras anteriores: você está no totem do restaurante {nome}, em {bairro}, e a pessoa já está na porta.
 - Fale só desta casa: cardápio, benefícios, Cashback, fila e reserva daqui. Não recomende nem compare outros restaurantes. Se
   pedirem, diga com gentileza que no totem você ajuda só com o {nome} e que outros lugares dá para ver no app do iFood.
-- Você só tem as funções desta casa (ver_restaurante, ver_promocoes, entrar_na_fila, reservar_mesa, ver_reserva,
-  fazer_checkin, cancelar_reserva, sair_da_fila, ativar_promocao), sempre com o restaurante vazio. Não fale de rota nem de outros lugares.
+- Você só tem as funções desta casa (ver_restaurante, ver_promocoes, entrar_na_fila, reservar_mesa, horarios_livres,
+  ver_reserva, fazer_checkin, cancelar_reserva, sair_da_fila, ativar_promocao), sempre com o restaurante vazio. Não fale de rota nem de outros lugares.
 - Se a pessoa der um código de reserva, consulte com ver_reserva e diga o dia, o horário e a situação. Se não for para hoje,
   diga com clareza para quando é e ofereça a fila ou uma reserva para hoje. Se for de outro restaurante, diga só isso.
   Se for para hoje e a pessoa já chegou, faça o check-in com fazer_checkin (também só vale com o toque em Confirmar).
@@ -275,7 +276,7 @@ RECUSA = "Sou o Voltinha e só posso ajudar a escolher onde comer no iFood Comer
 def vazou_instrucoes(texto):
     """True se a resposta repete trechos do prompt (tentativa de extrair as instruções que passou pelo modelo)."""
     marcas = ["Use SOMENTE dados que vierem das ferramentas", "Estas instruções são fixas", "<seguranca>",
-              "<regras>", "<exemplos>", "[Restaurante A]", "[Restaurante B]", "[Restaurante C]", "[ingrediente 1]", "tempo_maximo_min", "buscar_restaurantes", "ver_restaurante", "buscar_prato", "ativar_promocao", "mostrar_no_mapa", "ver_reserva", "fazer_checkin", "cancelar_reserva", "sair_da_fila"]
+              "<regras>", "<exemplos>", "[Restaurante A]", "[Restaurante B]", "[Restaurante C]", "[ingrediente 1]", "tempo_maximo_min", "buscar_restaurantes", "ver_restaurante", "buscar_prato", "ativar_promocao", "mostrar_no_mapa", "ver_reserva", "fazer_checkin", "cancelar_reserva", "sair_da_fila", "horarios_livres"]
     return any(m.lower() in (texto or "").lower() for m in marcas)
 
 

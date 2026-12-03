@@ -37,18 +37,18 @@ As metas com número ficam para o piloto, depois de medir a linha de base de hoj
 
 É o mesmo modelo e o mesmo prompt base. A tela monta o resto (`montar_prompt` em `agente.py`):
 
-- **Celular:** prompt base + blocos `<conta>` (nome e telefone da conta demo) e `<mapa>`. Recebe 11 funções, incluindo as buscas em todos os restaurantes.
-- **Totem:** prompt base + bloco `<totem>`, que vale acima das outras regras: fala só desta casa, não fala de rota e só comenta o clima se pedirem. O código também trava: o totem recebe só 9 funções, sempre presas ao restaurante do totem. Não há conta aberta, porque o totem é de todos, e a conversa é apagada no Voltar.
+- **Celular:** prompt base + blocos `<conta>` (nome e telefone da conta demo) e `<mapa>`. Recebe 12 funções, incluindo as buscas em todos os restaurantes.
+- **Totem:** prompt base + bloco `<totem>`, que vale acima das outras regras: fala só desta casa, não fala de rota e só comenta o clima se pedirem. O código também trava: o totem recebe só 10 funções, sempre presas ao restaurante do totem. Não há conta aberta, porque o totem é de todos, e a conversa é apagada no Voltar.
 
 | Função | Celular | Totem | Grava? |
 |---|---|---|---|
 | `buscar_restaurantes`, `buscar_prato` | ✓ | | Não |
-| `ver_restaurante`, `ver_promocoes`, `ver_reserva` | ✓ | ✓ | Não |
+| `ver_restaurante`, `ver_promocoes`, `horarios_livres`, `ver_reserva` | ✓ | ✓ | Não |
 | `mostrar_no_mapa` | ✓ | | Não (só muda o mapa) |
 | `entrar_na_fila`, `reservar_mesa`, `ativar_promocao`, `cancelar_reserva`, `sair_da_fila` | ✓ | ✓ | Só com o toque em Confirmar |
 | `fazer_checkin` | | ✓ | Só com o toque em Confirmar |
 
-**Prompt (versão v28, em `agente.py`).** Segue o guia de prompts do Gemini:
+**Prompt (versão v29, em `agente.py`).** Segue o guia de prompts do Gemini:
 - blocos com tags XML num formato só: `<papel>`, `<contexto>`, `<tarefa>`, `<regras>`, `<seguranca>` e `<exemplos>`;
 - seis exemplos curtos no mesmo formato, com nomes genéricos;
 - o que fazer em vez de só proibir, por exemplo "Deixei a reserva pronta, é só tocar em Confirmar.";
@@ -63,10 +63,10 @@ Cada versão, com motivo e teste, está registrada no histórico de decisões do
 |---|---|---|
 | Inventar dado | Usar só o que as funções devolvem | O modelo nunca recebe o catálogo inteiro, só o resultado das funções |
 | Registro errado pela IA | Repetir os dados e dizer que falta o toque | Reservar, fila, cupom, check-in e cancelamento só criam uma ação pendente; quem grava é o botão Confirmar (`confirmar_pendente`), fora do modelo |
-| Dado inválido | Perguntar pessoas, dia e horário | Listas fechadas (enum), mínimo e máximo e modo VALIDATED no esquema. Depois o código confere celular brasileiro, 1 a 10 pessoas e nome de até 30 caracteres. Recusa reserva sem pessoas, dia ou horário ditos pela pessoa, e reserva em horário que já passou. |
+| Dado inválido | Perguntar pessoas, dia e horário | Listas fechadas (enum), mínimo e máximo e modo VALIDATED no esquema. Depois o código confere celular brasileiro, 1 a 10 pessoas e nome de até 30 caracteres. Recusa reserva sem pessoas ou dia ditos pela pessoa, com horário que ela não pediu (ou não escolheu entre os livres), e reserva em horário que já passou. |
 | Cancelar o que é de outra pessoa | Cancelar só o que é da pessoa | Se a reserva ou a fila tem telefone, ele precisa bater (no celular, vale o da conta) |
 | Prompt injection | Ignorar ordens escondidas nos dados | Até 500 caracteres por mensagem, 30 perguntas e 60 funções por conversa, e filtro que troca resposta com trechos do prompt por uma recusa |
-| Totem indicar concorrente | Bloco `<totem>`: só esta casa | Só 9 funções, presas ao restaurante |
+| Totem indicar concorrente | Bloco `<totem>`: só esta casa | Só 10 funções, presas ao restaurante |
 | Telefone (LGPD) | Opcional, com autorização; sem CPF | Mascarado no LangSmith; o prompt de sistema não é enviado |
 
 **Hora certa:** mapa, totem e funções usam o relógio de agora a cada uso. Em conversas longas, o Voltinha recebe a hora atual junto da mensagem.
@@ -83,7 +83,6 @@ Cada versão, com motivo e teste, está registrada no histórico de decisões do
 - **Cardápio por foto**: o Gemini lê uma ou várias fotos e o dono revisa antes de salvar. Há exemplos em `dados/cardapio_varanda_*.jpg`: almoço, verão, frutos do mar e fim de semana em duas páginas.
 - **Busca por prato e pedidos vagos**: filtros exatos cortam (aberto, tempo até o lugar, dieta) e embeddings ordenam ("algo leve e refrescante", "lugar tranquilo para trabalhar").
 - **Benefícios iguais aos do app**: Leve 2 pague 1, Cortesia, Desconto no Local, Junte selos, Reservas de mesa e Cashback (Giftback), com valor e condição vindos da base.
-- **"💡 Mostrar o porquê"** (barra lateral): explica cada função ligada às dores do case (`porques.py`).
 - **Observabilidade (LangSmith, opcional)**: cada mensagem vira um trace com a pergunta, a resposta, as idas ao Gemini e as funções chamadas (argumentos, resultado, erro e tempo). Os telefones vão mascarados.
 
 ## Arquivos
@@ -91,7 +90,7 @@ Cada versão, com motivo e teste, está registrada no histórico de decisões do
 | Arquivo | O que faz |
 |---|---|
 | `app.py` | Interface em Streamlit com as três telas. |
-| `agente.py` | O prompt (v28) e a conversa com o Gemini. O loop do function calling está aqui: o modelo pede uma função, o código roda e devolve. |
+| `agente.py` | O prompt (v29) e a conversa com o Gemini. O loop do function calling está aqui: o modelo pede uma função, o código roda e devolve. |
 | `ferramentas.py` | As funções do Voltinha e dos botões do totem, com as regras: validação, travas de pessoas, dia e horário, Confirmar, fila e reserva. |
 | `mapa.py` | Mapa do celular e a janela de cada restaurante. Sem IA. |
 | `copiloto.py` | Horários vazios, mapa de calor e sugestão de promoção por regra. Sem IA. |
@@ -99,7 +98,6 @@ Cada versão, com motivo e teste, está registrada no histórico de decisões do
 | `semantica.py` | Busca por semelhança com embeddings do Gemini. Os vetores ficam em `dados/embeddings_*.json`. Se a API falhar, a busca usa palavras-chave. |
 | `clima.py` / `rotas.py` | Clima da Open-Meteo, e tempo a pé, de carro ou de bicicleta pela OpenRouteService. Sem chave, a rota é estimada em linha reta. |
 | `observabilidade.py` | Traces no LangSmith, com telefone mascarado. Sem chave, não envia nada. |
-| `porques.py` | Textos do modo "Mostrar o porquê". |
 | `dados/comer_fora.json` | Catálogo fictício: restaurantes, cardápios, horários, promoções e agenda de reservas. |
 | `supabase.sql` | Cria o banco completo num projeto novo do Supabase: tabelas, segurança e todos os dados fictícios do catálogo. |
 

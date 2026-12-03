@@ -364,7 +364,8 @@ def encerrar_conversa(prefixo):
 # O que a tela mostra embaixo de cada resposta (para auditar), sem expor os nomes internos das funções.
 CONSULTAS = {"buscar_restaurantes": "restaurantes", "buscar_prato": "cardápios", "ver_restaurante": "detalhes do restaurante",
              "ver_promocoes": "promoções", "entrar_na_fila": "fila", "reservar_mesa": "reservas", "ativar_promocao": "cupons",
-             "mostrar_no_mapa": "mapa"}
+             "mostrar_no_mapa": "mapa", "horarios_livres": "horários livres", "ver_reserva": "reservas",
+             "cancelar_reserva": "reservas", "fazer_checkin": "reservas", "sair_da_fila": "fila"}
 
 
 def resultado_em_texto(res):
