@@ -23,7 +23,6 @@ import clima
 import copiloto
 import mapa
 import observabilidade
-from porques import PORQUES
 from ferramentas import (CATALOGO, DIAS, MAX_NOME, senha_da_fila, texto_da_espera, PASTA as PASTA_DADOS, MAX_PESSOAS, RESTAURANTES, Ferramentas, celular, conectar_banco,
                          banco_conecta, origem_da_localizacao, origem_do_bairro,
                          promocoes_do_copiloto, situacao_da_promocao)
@@ -122,8 +121,6 @@ with st.sidebar:
             st.markdown(f"📞 {conta['telefone']}  \n🏠 Bairro padrão: {conta['bairro']}")
             st.caption("Fictícia. No celular, o Voltinha já usa esse nome e telefone. No totem, digite o telefone para "
                        "confirmar a reserva, ver o Cashback ou guardar cupons.")
-    explicar = st.toggle("💡 Mostrar o porquê", help="Para quem avalia: coloca um botão 💡 perto de cada função, "
-                         "explicando por que ela existe e qual dor do Comer Fora resolve.")
     st.caption("Dados 100% fictícios, criados para o case. Nenhum dado real do iFood ou de pessoas.")
     st.caption(observabilidade.situacao())  # rastreamento do Voltinha: ligado ou desligado, e por quê
     st.divider()
@@ -131,22 +128,6 @@ with st.sidebar:
 
 
 # ----------------------------------------------------------------- comum
-
-def porque(chave, onde=st):
-    """Modo explicação: botão 💡 que abre um balão com o porquê da função. Desligado, não mostra nada."""
-    if not explicar:
-        return
-    rotulo, titulo, texto = PORQUES[chave]
-    with onde.popover("💡 " + rotulo):
-        st.markdown(f"**{titulo}**\n\n{texto}")
-
-
-def porques_em_linha(*chaves):
-    if explicar:
-        with st.container(horizontal=True):
-            for chave in chaves:
-                porque(chave)
-
 
 def mostrar(resultado, sucesso):
     """Mostra o resultado de uma função de ferramentas.py."""
@@ -214,16 +195,18 @@ def origem_do_celular():
 def tela_celular():
     origem, aviso_local = origem_do_celular()
     conta = CONTAS[st.session_state.w_conta]  # outra conta = outra conversa (o prompt já leva o nome e o telefone)
-    f = novo_atendimento(("celular", conta["nome"], origem["lat"], origem["lng"], agora.isoformat() if simular else "agora", modo_clima),
+    # Com a localização do navegador, a chave não usa as coordenadas: o GPS oscila e isso apagaria a conversa a cada leitura.
+    lugar = "localizacao" if origem["id"] is None and "localização" in origem["nome"] else (origem["lat"], origem["lng"])
+    f = novo_atendimento(("celular", conta["nome"], lugar, agora.isoformat() if simular else "agora", modo_clima),
                          lambda: Ferramentas(origem, agora, banco(), clima_simulado_ou_real(origem), canal="celular",
                                              chave_rotas=config("ORS_API_KEY", ""), chave_gemini=config("GEMINI_API_KEY")))
+    f.origem = origem  # posição mais recente (a conversa continua)
     f.conta = conta  # conta aberta no celular: o Voltinha usa nome e telefone sem perguntar (o Confirmar continua)
     st.title(f"E aí, {conta['nome']}. Tá com fome de quê? Fala comigo!")  # nome da conta logada
     onde = f"perto de você ({origem['bairro']})" if origem["id"] is None and "localização" in origem["nome"] else f"você está em {bairro}"
     st.caption(f"iFood Comer Fora · {onde} · {agora.strftime('%d/%m %H:%M')} · {clima.descrever(f.clima)}")
     if aviso_local:
         st.caption("📍 " + aviso_local)
-    porques_em_linha("voltinha", "mapa", "clima", "rota", "comodidades", "beneficios", "fila_remota", "confirmar")
     mapa_do_celular(f, "celular")
     chave = config("GEMINI_API_KEY")
     if not chave:
@@ -275,24 +258,42 @@ def conversa_com_voltinha(f, prefixo, chave, saudacao, altura=None):
         st.session_state[conversa] = agente.criar_conversa(chave, config("GEMINI_MODEL", "gemini-3.5-flash-lite"), f)
         st.session_state[mensagens] = [{"papel": "assistant", "texto": saudacao}]
     caixa = st.container(height=altura, key=f"{prefixo}_caixa_conversa") if altura else st.container()
-    pergunta = st.chat_input("Escreva aqui...", max_chars=agente.LIMITE_CARACTERES)
+    # on_submit guarda a mensagem antes de a tela ser redesenhada: se outra atualização (mapa, localização, outro toque)
+    # interromper esta, a mensagem não se perde e a resposta sai na próxima.
+    st.chat_input("Escreva aqui...", max_chars=agente.LIMITE_CARACTERES, key=f"{prefixo}_entrada",
+                  on_submit=guardar_pergunta, args=(prefixo,))
     with caixa:
-        mostrar_conversa(f, conversa, mensagens, pergunta, f"{prefixo}_caixa_conversa" if altura else None)
+        mostrar_conversa(f, conversa, mensagens, f"{prefixo}_caixa_conversa" if altura else None)
     if altura:
         rolar_para_o_fim(f"{prefixo}_caixa_conversa", len(st.session_state[mensagens]))
     confirmar_e_registro(f, mensagens)
 
 
-def mostrar_conversa(f, conversa, mensagens, pergunta, caixa_rolavel=None):
+def guardar_pergunta(prefixo):
+    texto = (st.session_state.get(f"{prefixo}_entrada") or "").strip()
+    if texto and f"{prefixo}_mensagens" in st.session_state:
+        st.session_state[f"{prefixo}_mensagens"].append({"papel": "user", "texto": texto})
+
+
+def sem_resposta(lista):
+    """Mensagens da pessoa depois da última resposta do Voltinha (normalmente uma; mais se ela mandou outra enquanto ele respondia)."""
+    pendentes = []
+    for m in reversed(lista):
+        if m["papel"] != "user":
+            break
+        pendentes.insert(0, m["texto"])
+    return pendentes
+
+
+def mostrar_conversa(f, conversa, mensagens, caixa_rolavel=None):
     for m in st.session_state[mensagens]:
         with st.chat_message(m["papel"]):
             st.markdown(m["texto"])
             if m.get("ferramentas"):
                 st.caption("🔎 Consultou: " + ", ".join(dict.fromkeys(CONSULTAS.get(n, "dados") for n in m["ferramentas"])))
-    if pergunta:
-        st.session_state[mensagens].append({"papel": "user", "texto": pergunta})
-        with st.chat_message("user"):  # a mensagem aparece na hora, antes da resposta
-            st.markdown(pergunta)
+    pendentes = sem_resposta(st.session_state[mensagens])
+    if pendentes:
+        pergunta = "\n".join(pendentes)
         with st.chat_message("assistant"):  # três pontinhos enquanto o Voltinha "digita"
             digitando = st.empty()
             digitando.markdown(DIGITANDO, unsafe_allow_html=True)
@@ -304,10 +305,11 @@ def mostrar_conversa(f, conversa, mensagens, pergunta, caixa_rolavel=None):
             except Exception as erro:  # limite do plano grátis, rede, chave inválida...
                 print(f"ERRO DO AGENTE: {erro!r}", flush=True)  # aparece no log do Streamlit (Manage app)
                 resposta, usadas = f"Tive um problema para responder agora. Tente de novo em instantes. ({type(erro).__name__}: {str(erro)[:300]})", []
+            # guarda a resposta antes de qualquer comando de tela: se esta atualização for interrompida, ela não se perde
+            st.session_state[mensagens].append({"papel": "assistant", "texto": resposta, "ferramentas": usadas,
+                                                "mapa": getattr(f, "mapa_pedido", None),  # pedido de mostrar_no_mapa, se houve
+                                                "citados": mapa.citados(resposta)})  # senão, o mapa destaca os citados (sem IA)
             digitando.empty()
-        st.session_state[mensagens].append({"papel": "assistant", "texto": resposta, "ferramentas": usadas,
-                                            "mapa": getattr(f, "mapa_pedido", None),  # pedido de mostrar_no_mapa, se houve
-                                            "citados": mapa.citados(resposta)})  # senão, o mapa destaca os citados (sem IA)
         st.rerun()
 
 
@@ -330,7 +332,6 @@ def confirmar_e_registro(f, mensagens):
     if f.pendente:  # o agente pediu para gravar: só grava se a pessoa tocar em Confirmar
         with st.container(border=True):
             st.markdown(f"**Confirma?** {f.pendente['descricao']}")
-            porque("confirmar")
             sim, nao = st.columns(2)
             if sim.button("✅ Confirmar", type="primary", width="stretch"):
                 st.session_state[mensagens].append({"papel": "assistant", "texto": resultado_em_texto(f.confirmar_pendente())})
@@ -400,7 +401,6 @@ def tela_totem():
                    f"**Espera agora: {info['espera_estimada_min']} min** ({info['mesas_na_fila']} {'mesa' if info['mesas_na_fila'] == 1 else 'mesas'} na fila)")
     else:
         st.caption(f"Bem-vindo! · {agora.strftime('%d/%m %H:%M')} · **Fechado agora**")
-    porques_em_linha("totem", "sobre", *(["voltinha_totem"] if config("GEMINI_API_KEY") else []))
     if info["sobre"] or info["comodidades"]:
         with st.expander("ℹ️ Sobre a casa"):
             st.write(info["sobre"])
@@ -425,7 +425,6 @@ def tela_totem():
             if coluna.button(rotulo, width="stretch", type="primary" if destino == "fila" else "secondary"):
                 st.session_state.modo = destino
                 st.rerun()
-            porque(destino, coluna)
     elif modo == "cardapio":  # direto da base, sem IA
         for p in info["pratos"]:
             with st.container(border=True):
@@ -559,7 +558,6 @@ def tela_painel():
 
 def tela_operacao(r):
     st.caption("O que o celular e o totem gravaram no banco. Atualiza a cada clique.")
-    porque("operacao")
     with banco().connect() as c:
         fila = pd.read_sql(text("select id, nome_chamada as nome, pessoas, telefone, status, espera_estimada_min, "
                                 "criado_em, origem from fila_entradas where restaurante_id = :r order by criado_em"), c, params={"r": r["id"]})
@@ -604,7 +602,6 @@ def tela_copiloto(r):
     st.caption("O copiloto lê o histórico de fila, acha os horários vazios e sugere uma promoção para eles. "
                + ("Nada vai para o totem sem a sua aprovação." if r["tem_totem"] else
                   "Sem totem, a promoção aprovada vai para o app (o Voltinha oferece no celular). Nada é publicado sem a sua aprovação."))
-    porque("copiloto")
     vazios, pico = copiloto.horarios_vazios(r["id"])
     if not pico:  # sem histórico de espera (nesta demo, só as casas com totem têm)
         st.info("Ainda não há histórico de fila desta casa. Ele se forma com as entradas na fila pelo celular "
@@ -701,7 +698,6 @@ EXEMPLOS_DE_CARDAPIO = {  # 4 cardápios diferentes da mesma casa; o original vo
 def tela_cardapio(r):
     st.caption("Fotografe o cardápio de papel: a IA lê pratos, preços e categorias, você confere e salva. "
                "O cardápio salvo substitui o atual no totem.")
-    porque("cardapio_foto")
     chave = config("GEMINI_API_KEY")
     fotos = st.file_uploader("Fotos do cardápio (pode mandar várias páginas)", type=["jpg", "jpeg", "png"],
                              accept_multiple_files=True)
