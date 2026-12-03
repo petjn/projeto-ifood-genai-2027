@@ -89,6 +89,11 @@ for campo in ("w_totem", "w_painel"):
     if campo in st.session_state:
         st.session_state[campo] = st.session_state[campo]
 
+if "aviso_feedback" not in st.session_state:  # uma vez por visita, antes de tudo
+    st.session_state.aviso_feedback = True
+    st.toast("Seu feedback é muito importante! Tem alguma sugestão? Manda pra mim! E-mail no fim da barra lateral esquerda.",
+             icon="💬", duration=12)
+
 with st.sidebar:
     tela = st.radio("Tela", ["📱 Celular (antes de sair)", "🏪 Totem (na chegada)", "📊 Painel do restaurante"])
     if tela.startswith("📱"):
