@@ -48,7 +48,7 @@ As metas com número ficam para o piloto, depois de medir a linha de base de hoj
 | `entrar_na_fila`, `reservar_mesa`, `ativar_promocao`, `cancelar_reserva`, `sair_da_fila` | ✓ | ✓ | Só com o toque em Confirmar |
 | `fazer_checkin` | | ✓ | Só com o toque em Confirmar |
 
-**Prompt (versão v29, em `agente.py`).** Segue o guia de prompts do Gemini:
+**Prompt (versão v30, em `agente.py`).** Segue o guia de prompts do Gemini:
 - blocos com tags XML num formato só: `<papel>`, `<contexto>`, `<tarefa>`, `<regras>`, `<seguranca>` e `<exemplos>`;
 - seis exemplos curtos no mesmo formato, com nomes genéricos;
 - o que fazer em vez de só proibir, por exemplo "Deixei a reserva pronta, é só tocar em Confirmar.";
@@ -63,7 +63,7 @@ Cada versão, com motivo e teste, está registrada no histórico de decisões do
 |---|---|---|
 | Inventar dado | Usar só o que as funções devolvem | O modelo nunca recebe o catálogo inteiro, só o resultado das funções |
 | Registro errado pela IA | Repetir os dados e dizer que falta o toque | Reservar, fila, cupom, check-in e cancelamento só criam uma ação pendente; quem grava é o botão Confirmar (`confirmar_pendente`), fora do modelo |
-| Dado inválido | Perguntar pessoas, dia e horário | Listas fechadas (enum), mínimo e máximo e modo VALIDATED no esquema. Depois o código confere celular brasileiro, 1 a 10 pessoas e nome de até 30 caracteres. Recusa reserva sem pessoas ou dia ditos pela pessoa, com horário que ela não pediu (ou não escolheu entre os livres), e reserva em horário que já passou. |
+| Dado inválido | Perguntar pessoas, dia e horário | Listas fechadas (enum), mínimo e máximo e modo VALIDATED no esquema. Depois o código confere celular brasileiro, 1 a 10 pessoas e nome de até 30 caracteres. Recusa reserva em horário que já passou ou fora da agenda. O código não tenta ler o texto da pessoa: quem entende pessoas, dia e horário é o modelo, e as descrições das funções dizem para nunca supor. A garantia final é a caixa Confirmar, que mostra nome, pessoas, dia da semana, data e horário antes de gravar. |
 | Cancelar o que é de outra pessoa | Cancelar só o que é da pessoa | Se a reserva ou a fila tem telefone, ele precisa bater (no celular, vale o da conta) |
 | Prompt injection | Ignorar ordens escondidas nos dados | Até 500 caracteres por mensagem, 30 perguntas e 60 funções por conversa, e filtro que troca resposta com trechos do prompt por uma recusa |
 | Totem indicar concorrente | Bloco `<totem>`: só esta casa | Só 10 funções, presas ao restaurante |
@@ -90,7 +90,7 @@ Cada versão, com motivo e teste, está registrada no histórico de decisões do
 | Arquivo | O que faz |
 |---|---|
 | `app.py` | Interface em Streamlit com as três telas. |
-| `agente.py` | O prompt (v29) e a conversa com o Gemini. O loop do function calling está aqui: o modelo pede uma função, o código roda e devolve. |
+| `agente.py` | O prompt (v30) e a conversa com o Gemini. O loop do function calling está aqui: o modelo pede uma função, o código roda e devolve. |
 | `ferramentas.py` | As funções do Voltinha e dos botões do totem, com as regras: validação, travas de pessoas, dia e horário, Confirmar, fila e reserva. |
 | `mapa.py` | Mapa do celular e a janela de cada restaurante. Sem IA. |
 | `copiloto.py` | Horários vazios, mapa de calor e sugestão de promoção por regra. Sem IA. |

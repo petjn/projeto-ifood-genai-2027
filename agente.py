@@ -9,6 +9,8 @@ O loop é nosso porque o automático da biblioteca não aceita Literal ao rodar 
 """
 
 import inspect
+import re
+import unicodedata
 import uuid
 from functools import lru_cache
 
@@ -18,7 +20,7 @@ from google.genai import types
 import observabilidade as obs
 from clima import descrever
 
-VERSAO_PROMPT = "v29"
+VERSAO_PROMPT = "v30"
 
 # Estrutura com tags (boa prática do Gemini: delimitadores claros separam papel, contexto, regras e exemplos).
 PROMPT = """<papel>
@@ -238,7 +240,7 @@ def declarar(chave_api, funcao):
         elif atual and linha.strip():
             descricoes[atual] += " " + linha.strip()
     declaracao.description = resumo.strip()
-    limites = {"pessoas": (0 if funcao.__name__ in ("ver_promocoes", "ativar_promocao") else 1, 10),
+    limites = {"pessoas": (0 if funcao.__name__ in ("ver_promocoes", "ativar_promocao", "horarios_livres") else 1, 10),
                "preco_maximo": (1, 4), "tempo_maximo_min": (0, 120)}
     for nome, propriedade in ((declaracao.parameters.properties or {}) if declaracao.parameters else {}).items():
         if nome in descricoes:
@@ -311,6 +313,16 @@ def _enviar(conversa, conteudo, rodada, ferramentas):
     return resposta
 
 
+GRAVAM = {"entrar_na_fila", "reservar_mesa", "ativar_promocao", "cancelar_reserva", "sair_da_fila", "fazer_checkin"}
+PROMESSA = re.compile(r"(tocar|toque|clicar|clique)\s+(no botao\s+|em\s+)?confirmar|deixei\b.{0,60}\bpront[oa]", re.I | re.S)
+
+
+def prometeu_sem_pendencia(texto, ferramentas):
+    """True se a resposta diz que deixou algo pronto para o Confirmar, mas nenhuma função deixou ação pendente."""
+    sem_acento = unicodedata.normalize("NFKD", texto).encode("ascii", "ignore").decode()
+    return not getattr(ferramentas, "pendente", None) and bool(PROMESSA.search(sem_acento))
+
+
 def _com_hora_atual(mensagem, ferramentas):
     """Se a conversa já dura 15 min ou mais, avisa o modelo da hora atual (o prompt guarda a hora do começo).
     A nota vai só para o modelo: a fala da pessoa, usada nas travas, fica como ela escreveu."""
@@ -322,12 +334,11 @@ def _com_hora_atual(mensagem, ferramentas):
 
 def _perguntar(conversa, mensagem, ferramentas):
     permitidas = {funcao.__name__: funcao for funcao in ferramentas.lista()}
-    usadas = []
+    usadas, erros_de_gravacao = [], []
     mensagem = (mensagem or "").strip()
     if len(mensagem) > LIMITE_CARACTERES:
         return f"Sua mensagem ficou longa demais. Pode resumir em até {LIMITE_CARACTERES} caracteres?", [], "mensagem_longa"
     ferramentas.perguntas = getattr(ferramentas, "perguntas", 0) + 1
-    ferramentas.falas = (getattr(ferramentas, "falas", None) or []) + [mensagem]  # a fila e a reserva conferem se a quantidade foi dita
     if ferramentas.perguntas > LIMITE_PERGUNTAS or getattr(ferramentas, "funcoes", 0) >= LIMITE_FUNCOES:
         return "Esta conversa chegou ao limite. Recarregue a página para começar outra.", [], "limite_da_conversa"
     resposta = _enviar(conversa, _com_hora_atual(mensagem, ferramentas), 1, ferramentas)
@@ -343,6 +354,8 @@ def _perguntar(conversa, mensagem, ferramentas):
                 try:
                     resultado = permitidas[chamada.name](**argumentos)
                     run.fim({"resultado": resultado})
+                    if chamada.name in GRAVAM and isinstance(resultado, dict) and resultado.get("erro"):
+                        erros_de_gravacao.append(resultado["erro"])
                 except Exception as erro:  # função inexistente ou argumento errado: o modelo recebe o erro e tenta de novo
                     print(f"ERRO NA FUNÇÃO {chamada.name}({obs.mascarar(argumentos)}): {erro!r}", flush=True)  # log do Streamlit
                     resultado = {"erro": f"{type(erro).__name__}: {erro}"}
@@ -352,6 +365,19 @@ def _perguntar(conversa, mensagem, ferramentas):
                 id=chamada.id, name=chamada.name, response={"resultado": resultado})))
         resposta = _enviar(conversa, partes, rodada + 2, ferramentas)
     texto = resposta.text or "Desculpe, não consegui responder. Pode repetir?"
+    # Trava geral: o botão Confirmar só existe se uma função deixou a ação pendente. Se o modelo disser que deixou pronto
+    # sem pendência, ele recebe o motivo e responde de novo (1 chamada a mais, só nesse caso).
+    if prometeu_sem_pendencia(texto, ferramentas):
+        motivo = erros_de_gravacao[-1] if erros_de_gravacao else "nenhuma função de gravação foi chamada"
+        print(f"PROMESSA SEM PENDÊNCIA: {motivo}", flush=True)
+        resposta = _enviar(conversa, f"[Nota do sistema: nada ficou pronto e não há botão Confirmar na tela. Motivo: {motivo}. "
+                                     "Responda à pessoa de novo, sem dizer que deixou pronto: pergunte o que falta.]", 9, ferramentas)
+        texto = resposta.text or ""
+        if not texto or resposta.function_calls or prometeu_sem_pendencia(texto, ferramentas):
+            texto = "Ainda não deixei nada pronto, por isso não aparece o botão Confirmar. Me diga o dia, o horário e quantas pessoas, por favor."
+        bloqueio_promessa = True
+    else:
+        bloqueio_promessa = False
     if vazou_instrucoes(texto):  # trava no código: mesmo que o modelo seja convencido, o prompt não sai na tela
         return RECUSA, usadas, "vazamento_de_instrucoes"
-    return texto, usadas, None
+    return texto, usadas, "promessa_sem_confirmar" if bloqueio_promessa else None

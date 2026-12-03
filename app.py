@@ -332,6 +332,7 @@ def confirmar_e_registro(f, mensagens):
     if f.pendente:  # o agente pediu para gravar: só grava se a pessoa tocar em Confirmar
         with st.container(border=True):
             st.markdown(f"**Confirma?** {f.pendente['descricao']}")
+            st.caption("Confira os dados acima: só é gravado quando você toca em Confirmar.")
             sim, nao = st.columns(2)
             if sim.button("✅ Confirmar", type="primary", width="stretch"):
                 st.session_state[mensagens].append({"papel": "assistant", "texto": resultado_em_texto(f.confirmar_pendente())})
