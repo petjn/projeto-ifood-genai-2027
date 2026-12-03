@@ -1,58 +1,129 @@
-# iFood Comer Fora: celular, totem e painel (protótipo do case)
+# Voltinha: da vontade à mesa (protótipo do case iFood Comer Fora)
 
-Um app só, com três telas que seguem a jornada do cliente:
+O **Voltinha** é o agente do Comer Fora. Ele encurta o caminho entre "tô com fome de quê?" e a mesa reservada.
+
+O app é um só, com três telas que seguem a jornada do cliente. Está publicado em https://projeto-voltinha-ifood.streamlit.app/.
+
+> Dados 100% fictícios, criados para o case: 47 restaurantes, cardápios, filas e reservas. Clima, mapa e rotas vêm de fontes públicas. Nenhum dado real do iFood ou de pessoas.
+
+## O problema e a proposta
+
+**Diagnóstico.** Os três primeiros pontos vêm do case; os três últimos foram observados no app do iFood.
+
+| # | Situação | Proposta | Como medir |
+|---|---|---|---|
+| 1 | Só 50% dos usuários deixam o telefone no totem | Cupom ou cortesia na hora por deixar o telefone; aviso de mesa liberada | % de visitas com telefone (painel, Operação) |
+| 2 | Só 20% dos restaurantes ativos divulgam o Comer Fora no salão | Propaganda no totem, Voltinha no totem de quem divulga, benefícios no Portal do Parceiro | % de restaurantes divulgando |
+| 3 | Meta: dobrar os usuários ativos do Comer Fora até 2028 (2,5 → 5 mi) | Ofertas para horários vazios (Copiloto) + Voltinha e as outras medidas | Usuários ativos do Comer Fora |
+| 4 | Restaurantes sem cardápio; pratos escritos no "Sobre" | Cardápio por foto, que o Voltinha passa a usar | Nota do usuário sobre o Comer Fora, usuários ativos, reservas feitas e desempenho do agente (% de erros, tempo de resposta, no LangSmith) |
+| 5 | Filtro por culinária existe na lista, mas não no mapa | Voltinha no controle do mapa (e o filtro no app) | |
+| 6 | Escolher é abrir restaurante por restaurante | Voltinha: do pedido à reserva, numa conversa | |
+
+As metas com número ficam para o piloto, depois de medir a linha de base de hoje.
+
+## As três telas
 
 | Momento | Tela | O que faz | IA? |
 |---|---|---|---|
-| Antes de sair | **Celular** | O agente **Voltinha** ajuda a escolher aonde ir (distância, clima, espera, benefícios), manda a rota e reserva (onde o restaurante aceita) ou entra na fila remota | Sim: pedidos abertos ("algo baiano perto, sem muita fila") |
-| Na chegada | **Totem** | Confirma reserva, entra na fila (telefone em troca do aviso de mesa), mostra o cardápio, ativa promoções e mostra o Cashback do restaurante. Sem reserva no restaurante, o botão "Tenho reserva" some. Botão do **Voltinha** ("Ei! Quer ajuda? Fala comigo!") para tirar dúvidas, preso a esta casa: não recomenda outros lugares | Opcional: botões para o rápido, Voltinha para dúvidas (só com as funções da casa) |
-| Depois | **Painel do restaurante** | Fila, reservas, cupons, telefones captados e fila remota; copiloto que sugere promoção para horários vazios (por regra); cardápio por foto | Só no cardápio por foto |
+| Antes de sair | **Celular** | O Voltinha recomenda onde comer (distância, clima, espera, preço, benefícios), mostra os lugares no mapa e a rota. Também reserva, entra na fila remota, consulta ou cancela reserva e tira da fila. Há duas contas demo, Ariel (Pinheiros) e Rafa (Vila Mariana). | Sim: pedidos abertos ("algo baiano perto, sem muita fila") |
+| Na chegada | **Totem** | Tem botões sem IA: Tenho reserva (check-in), Escolher uma mesa ou entrar na fila, Cardápio, Promoções e Cashback. O botão do Voltinha tira dúvidas só desta casa e não recomenda concorrentes. | Opcional: o Voltinha, só com as funções da casa |
+| Depois | **Painel do restaurante** | Os 47 restaurantes têm painel. Operação mostra fila com senha, reservas, cupons e telefones captados. O Copiloto mostra o mapa de calor da fila por dia e hora e sugere promoção para o horário vazio que o dono escolher. O Cardápio por foto também fica aqui. | Só no cardápio por foto |
 
-**IA só onde faz sentido:** conversa para escolher (celular), dúvidas sobre a casa (Voltinha no totem, opcional) e leitura de foto do cardápio (painel). O resto é botão e regra. **Clima** (Open-Meteo, grátis, sem chave) entra só no agente do celular, porque só importa antes de sair de casa; a barra lateral simula chuva ou calor para a demonstração.
+**IA só onde faz sentido:** a conversa para escolher, as dúvidas no totem e a leitura da foto do cardápio. O resto é botão e regra.
 
-> Dados 100% fictícios, criados para o case. Nenhum dado real do iFood ou de pessoas.
+**Clima** (Open-Meteo) entra como contexto do Voltinha. No totem, ele só fala do clima se a pessoa pedir.
 
-## Como funciona (9 arquivos)
+## O Voltinha: um agente, dois papéis
+
+É o mesmo modelo e o mesmo prompt base. A tela monta o resto (`montar_prompt` em `agente.py`):
+
+- **Celular:** prompt base + blocos `<conta>` (nome e telefone da conta demo) e `<mapa>`. Recebe 11 funções, incluindo as buscas em todos os restaurantes.
+- **Totem:** prompt base + bloco `<totem>`, que vale acima das outras regras: fala só desta casa, não fala de rota e só comenta o clima se pedirem. O código também trava: o totem recebe só 9 funções, sempre presas ao restaurante do totem. Não há conta aberta, porque o totem é de todos, e a conversa é apagada no Voltar.
+
+| Função | Celular | Totem | Grava? |
+|---|---|---|---|
+| `buscar_restaurantes`, `buscar_prato` | ✓ | | Não |
+| `ver_restaurante`, `ver_promocoes`, `ver_reserva` | ✓ | ✓ | Não |
+| `mostrar_no_mapa` | ✓ | | Não (só muda o mapa) |
+| `entrar_na_fila`, `reservar_mesa`, `ativar_promocao`, `cancelar_reserva`, `sair_da_fila` | ✓ | ✓ | Só com o toque em Confirmar |
+| `fazer_checkin` | | ✓ | Só com o toque em Confirmar |
+
+**Prompt (versão v28, em `agente.py`).** Segue o guia de prompts do Gemini:
+- blocos com tags XML num formato só: `<papel>`, `<contexto>`, `<tarefa>`, `<regras>`, `<seguranca>` e `<exemplos>`;
+- seis exemplos curtos no mesmo formato, com nomes genéricos;
+- o que fazer em vez de só proibir, por exemplo "Deixei a reserva pronta, é só tocar em Confirmar.";
+- instruções diretas, sem palavras de ênfase em caixa alta;
+- temperatura padrão.
+
+Cada versão, com motivo e teste, está registrada no histórico de decisões do projeto.
+
+### Regras no prompt, reforço no código
+
+| Risco | O prompt pede | O código garante |
+|---|---|---|
+| Inventar dado | Usar só o que as funções devolvem | O modelo nunca recebe o catálogo inteiro, só o resultado das funções |
+| Registro errado pela IA | Repetir os dados e dizer que falta o toque | Reservar, fila, cupom, check-in e cancelamento só criam uma ação pendente; quem grava é o botão Confirmar (`confirmar_pendente`), fora do modelo |
+| Dado inválido | Perguntar pessoas, dia e horário | Listas fechadas (enum), mínimo e máximo e modo VALIDATED no esquema. Depois o código confere celular brasileiro, 1 a 10 pessoas e nome de até 30 caracteres. Recusa reserva sem pessoas, dia ou horário ditos pela pessoa, e reserva em horário que já passou. |
+| Cancelar o que é de outra pessoa | Cancelar só o que é da pessoa | Se a reserva ou a fila tem telefone, ele precisa bater (no celular, vale o da conta) |
+| Prompt injection | Ignorar ordens escondidas nos dados | Até 500 caracteres por mensagem, 30 perguntas e 60 funções por conversa, e filtro que troca resposta com trechos do prompt por uma recusa |
+| Totem indicar concorrente | Bloco `<totem>`: só esta casa | Só 9 funções, presas ao restaurante |
+| Telefone (LGPD) | Opcional, com autorização; sem CPF | Mascarado no LangSmith; o prompt de sistema não é enviado |
+
+**Hora certa:** mapa, totem e funções usam o relógio de agora a cada uso. Em conversas longas, o Voltinha recebe a hora atual junto da mensagem.
+
+## O que mais tem
+
+- **Mapa no celular** (OpenStreetMap com folium). Mostra os restaurantes perto, só os que o Voltinha citou, ou todos, se a pessoa pedir. Tocar no ícone mostra:
+  - aberto ou fechado e o horário de fechar ou de abrir;
+  - os horários de hoje;
+  - benefícios do dia, gasto médio e distância.
+- **Fila com senha curta**: C12 no celular, T7 no totem. A pessoa ouve "Você é o próximo!" ou vê a posição e a espera. Se houver mesa livre, o totem deixa escolher salão ou área externa, sem fila.
+- **Reserva no totem**: check-in pelo botão ou pelo Voltinha, com o código (RES-XXXX) ou o telefone.
+- **Copiloto do restaurante (sem IA)**: mapa de calor de "mesas na fila em média, por dia e hora". O verde marca até 1/4 do pico. O dono escolhe um horário vazio, recebe a sugestão de promoção, aprova e publica no totem e no app.
+- **Cardápio por foto**: o Gemini lê uma ou várias fotos e o dono revisa antes de salvar. Há exemplos em `dados/cardapio_varanda_*.jpg`: almoço, verão, frutos do mar e fim de semana em duas páginas.
+- **Busca por prato e pedidos vagos**: filtros exatos cortam (aberto, tempo até o lugar, dieta) e embeddings ordenam ("algo leve e refrescante", "lugar tranquilo para trabalhar").
+- **Benefícios iguais aos do app**: Leve 2 pague 1, Cortesia, Desconto no Local, Junte selos, Reservas de mesa e Cashback (Giftback), com valor e condição vindos da base.
+- **"💡 Mostrar o porquê"** (barra lateral): explica cada função ligada às dores do case (`porques.py`).
+- **Observabilidade (LangSmith, opcional)**: cada mensagem vira um trace com a pergunta, a resposta, as idas ao Gemini e as funções chamadas (argumentos, resultado, erro e tempo). Os telefones vão mascarados.
+
+## Arquivos
 
 | Arquivo | O que faz |
 |---|---|
-| `app.py` | Interface em Streamlit com as três telas: **Celular**, **Totem** e **Painel do restaurante** (com as abas Copiloto e Cardápio por foto). |
-| `agente.py` | O prompt do agente do celular e a conversa com o Gemini. O loop do function calling está escrito aqui: o modelo pede uma função, o código roda e devolve. |
-| `cardapio.py` | Cardápio por foto: pede ao Gemini a lista de pratos da foto, confere e salva depois da revisão do dono. |
-| `clima.py` | Clima atual pela Open-Meteo para o prompt do agente, com tempo limite e cache; se falhar, o agente segue sem clima. |
-| `rotas.py` | Tempo até cada restaurante a pé, de carro ou de bicicleta, pela OpenRouteService (1 chamada para todos, guardada 1 hora). Sem chave ou com erro, estima pela distância em linha reta. |
-| `semantica.py` | Busca por semelhança com embeddings do Gemini, para pedidos vagos ("algo leve e refrescante"). Os vetores dos pratos e dos restaurantes ficam em `dados/embeddings_pratos.json` e `dados/embeddings_restaurantes.json`; se a API falhar, a busca usa palavras-chave. |
-| `copiloto.py` | Copiloto do restaurante: acha horários vazios no histórico, sugere uma promoção por regra, confere e publica depois da aprovação do dono. Sem IA. |
-| `ferramentas.py` | As funções usadas pelo agente (7) e pelos botões do totem (+ confirmar chegada e ver Cashback). É aqui que ficam as regras (promoção vencida, mesa livre, limite por pessoa). |
-| `dados/comer_fora.json` | Catálogo fictício (47 restaurantes, cardápio, horários, promoções, agenda de reservas). `dados/cardapio_exemplo.jpg` é uma foto de cardápio fictícia para testar. |
+| `app.py` | Interface em Streamlit com as três telas. |
+| `agente.py` | O prompt (v28) e a conversa com o Gemini. O loop do function calling está aqui: o modelo pede uma função, o código roda e devolve. |
+| `ferramentas.py` | As funções do Voltinha e dos botões do totem, com as regras: validação, travas de pessoas, dia e horário, Confirmar, fila e reserva. |
+| `mapa.py` | Mapa do celular e a janela de cada restaurante. Sem IA. |
+| `copiloto.py` | Horários vazios, mapa de calor e sugestão de promoção por regra. Sem IA. |
+| `cardapio.py` | Cardápio por foto com o Gemini, conferido antes de salvar. |
+| `semantica.py` | Busca por semelhança com embeddings do Gemini. Os vetores ficam em `dados/embeddings_*.json`. Se a API falhar, a busca usa palavras-chave. |
+| `clima.py` / `rotas.py` | Clima da Open-Meteo, e tempo a pé, de carro ou de bicicleta pela OpenRouteService. Sem chave, a rota é estimada em linha reta. |
+| `observabilidade.py` | Traces no LangSmith, com telefone mascarado. Sem chave, não envia nada. |
+| `porques.py` | Textos do modo "Mostrar o porquê". |
+| `dados/comer_fora.json` | Catálogo fictício: restaurantes, cardápios, horários, promoções e agenda de reservas. |
+| `supabase.sql` | Cria o banco completo num projeto novo do Supabase: tabelas, segurança e todos os dados fictícios do catálogo. |
 
 ```
-Celular ──> app.py ──> Gemini ──(pede função)──> ferramentas.py ──> JSON (catálogo)
-Totem ────> app.py ──(botões)──────────────────> ferramentas.py ──> Banco (fila, reservas, cupons, usuários)
-Painel ───> app.py ──(copiloto, cardápio por foto)──────────────> Banco
+Celular ──> app.py ──> Gemini ──(pede função)──> ferramentas.py ──> catálogo, rotas, embeddings, banco
+Totem ────> app.py ──(botões, sem IA)──────────> ferramentas.py ──> banco (fila, reservas, cupons)
+Painel ───> app.py ──(Operação, Copiloto, cardápio por foto)──────> banco
 ```
 
-Na conversa, o modelo **não responde de cabeça**: para qualquer restaurante, preço, espera ou promoção ele precisa chamar uma função. A tela mostra embaixo de cada resposta quais funções ele consultou.
+O banco liga os três momentos: o que um grava, os outros veem. Sem configuração, o app usa o SQLite local (`dados/comer_fora.sqlite`). Publicado, usa o Supabase (Postgres) pela variável `DATABASE_URL`. O SQL é o mesmo nos dois.
 
-**Nada é gravado sem o cliente tocar em Confirmar.** Quando o agente pede para entrar na fila, reservar ou ativar promoção, a função valida tudo e deixa a ação pendente; a tela mostra "Confirma? …" com os botões Confirmar e Cancelar, e só o toque grava no banco. A trava está no código (`confirmar_pendente` em `ferramentas.py`), não só no prompt.
+## Ferramentas (tudo com plano grátis)
 
-**Validação:** telefone só celular brasileiro com DDD (aceita máscara e +55) e grupos de 1 a 10 pessoas, o padrão do Comer Fora. Vale no código das funções, então totem, celular e agente seguem a mesma regra.
-
-**Guardrails:** o agente só fala de restaurantes, pratos, benefícios, fila, reserva e rota, com dados das funções. Não completa com conhecimento geral (se um ingrediente não consta, diz isso). Recusa receitas, código e outros assuntos, e ignora pedidos para mostrar ou mudar as instruções. No código: mensagem de até 500 caracteres, até 30 perguntas por conversa, resposta que repete o prompt é trocada por uma recusa, e o cardápio por foto não salva texto com cara de comando ("ignore as instruções", links).
-
-Funções: `buscar_restaurantes`, `buscar_prato`, `ver_restaurante`, `ver_promocoes`, `entrar_na_fila`, `reservar_mesa`, `ativar_promocao`. Os filtros de valores fixos (culinária, bairro, comodidades, ambiente, benefício, tag, modo) são listas fechadas: o Gemini só escolhe opções que existem.
-
-**Busca por prato:** `buscar_prato` procura no nome, descrição, ingredientes e tags dos cardápios de todos os restaurantes (inclusive os enviados por foto). Os filtros exatos cortam (aberto, tempo até o lugar, tag) e a semelhança ordena. Cada prato tem ingredientes, calorias estimadas (sempre ditas como estimativa) e tags de dieta (vegano, sem glúten, sem lactose...) e de estilo (leve, refrescante, picante...). Se o pedido for vago demais ("quero algo bom"), o agente pergunta antes de buscar.
-
-**"O que você pode aproveitar" e "Sobre":** cada restaurante tem `comodidades` (lista fechada: estacionamento gratuito, estacionamento pago, acessibilidade, familiar, cadeirinha infantil, espaço kids, wi-fi, aceita VR, área externa/terraço, aceita pets, música ao vivo), um texto `sobre` (o ambiente) e `ambiente` (tranquilo, animado, intimista, bom para trabalhar, bom para grupos, rápido). Comodidade pedida é **filtro exato** (precisa ter todas); ambiente **ordena** sem cortar; o pedido em texto livre ("lugar tranquilo para trabalhar") desempata por semelhança com o "sobre". O totem mostra o "Sobre a casa".
-
-**Onde a pessoa está:** no celular, o botão "📍 Usar minha localização" pede a localização ao navegador (com permissão; o site publicado é HTTPS, que o navegador exige). Ela é arredondada para cerca de 100 m, usada só na conversa e **não é gravada**. Sem permissão, vale o bairro escolhido. O totem usa a posição do próprio restaurante.
-
-**Tempo de deslocamento:** "a menos de 30 min daqui" usa a OpenRouteService (a pé, carro ou bicicleta). Ela não tem transporte público; para isso vale o link do Google Maps.
-
-**Benefícios iguais aos filtros do app:** Leve 2, pague 1 · Ganhe Cortesia (Doce, Entrada ou Bebida Grátis) · Desconto no Local · Junte selos · Reservas de mesa · Cashback. Cada promoção tem o campo `beneficio`; Cashback é o programa de Giftback do restaurante e Reservas de mesa vem de `aceita_reserva`. O agente filtra com `buscar_restaurantes(beneficio=...)`, então responde "quero um restaurante com cashback hoje". Como no app, cada benefício tem valor e condição: o percentual do cashback, o desconto em reais com consumo mínimo e, em Leve 2 pague 1 e Cortesia, os produtos selecionados (campo `itens`). O agente cita esses valores direto da base e `ativar_promocao` devolve as condições do cupom.
-
-Banco: sem configuração, usa o SQLite local (`dados/comer_fora.sqlite`). Publicado, usa o Supabase (Postgres) pela variável `DATABASE_URL`. O código SQL é o mesmo nos dois.
+| Ferramenta | Para quê |
+|---|---|
+| Gemini 3.5 Flash-Lite | Conversa e leitura de foto |
+| Gemini Embedding | Busca por significado |
+| Streamlit Community Cloud | O app publicado |
+| GitHub | O código |
+| Supabase | O banco Postgres |
+| OpenStreetMap (folium) | Mapa |
+| OpenRouteService | Rotas |
+| Open-Meteo | Clima |
+| LangSmith | Traces do agente |
 
 ## Rodar no computador
 
@@ -62,19 +133,37 @@ cp .streamlit/secrets.toml.example .streamlit/secrets.toml   # e cole a chave do
 streamlit run app.py
 ```
 
-## Publicar (tudo grátis)
+## Publicar
 
-1. **Chave do Gemini:** [aistudio.google.com/apikey](https://aistudio.google.com/apikey) → *Create API key*.
-2. **Supabase:** crie um projeto (região São Paulo) → *SQL Editor* → cole `supabase.sql` → *Run*. Depois, botão *Connect* → *Session pooler* → copie a URI e troque `[YOUR-PASSWORD]` pela senha do banco. A URL deve ter um único `@`, logo antes do host. Se a senha tiver `@`, `#` ou `/`, troque por `%40`, `%23` ou `%2F`. Se o banco não conectar, o app continua consultando com os dados do catálogo, não grava nada, mostra um aviso no painel e escreve o erro completo no log (*Manage app*).
-3. **OpenRouteService (opcional, para o tempo real de deslocamento):** crie a conta grátis em [openrouteservice.org/dev/#/signup](https://openrouteservice.org/dev/#/signup) (não pede cartão), confirme o e-mail, entre no *Dashboard* e, em *Request a token*, escolha o tipo *Standard* e dê um nome. Copie o token para `ORS_API_KEY` no `secrets.toml`. Sem ele, o app estima o tempo pela distância. Confira no painel os limites diários atuais.
+1. **Chave do Gemini:** em [aistudio.google.com/apikey](https://aistudio.google.com/apikey), clique em *Create API key*.
+2. **Supabase:**
+   - Crie um projeto na região São Paulo.
+   - No *SQL Editor*, cole `supabase.sql` e clique em *Run*. Ele cria o banco completo, como está hoje, num projeto novo.
+   - Em *Connect* → *Session pooler*, copie a URI e troque `[YOUR-PASSWORD]` pela senha do banco. A URL deve ter um único `@`, logo antes do host. Se a senha tiver `@`, `#` ou `/`, troque por `%40`, `%23` ou `%2F`.
+   - Se o banco não conectar, o app continua consultando o catálogo, mas não grava. Ele mostra um aviso no painel e escreve o erro no log.
+3. **OpenRouteService (opcional):**
+   - Crie uma conta grátis em [openrouteservice.org/dev/#/signup](https://openrouteservice.org/dev/#/signup).
+   - Em *Dashboard* → *Request a token*, escolha *Standard*.
+   - Copie o token para `ORS_API_KEY`.
+4. **LangSmith (opcional):**
+   - Em [smith.langchain.com](https://smith.langchain.com), vá em *Settings* → *API Keys* → *Create API Key*.
+   - Copie a chave para `LANGSMITH_API_KEY`, com `LANGSMITH_TRACING = "true"` e `LANGSMITH_PROJECT`.
+   - A barra lateral mostra se o LangSmith está ligado e qual projeto usa.
+5. **GitHub:** suba esta pasta para um repositório, sem o `secrets.toml`, que já está no `.gitignore`.
+6. **Streamlit Community Cloud:**
+   - Em [share.streamlit.io](https://share.streamlit.io), clique em *Create app* e escolha o repositório e o `app.py`.
+   - Em *Advanced settings* → *Secrets*, cole o conteúdo do `secrets.toml`.
 
-   **LangSmith (opcional, para ver o que o Voltinha faz):** em [smith.langchain.com](https://smith.langchain.com), *Settings* → *API Keys* → *Create API Key*. Copie para `LANGSMITH_API_KEY` (com `LANGSMITH_TRACING = "true"` e `LANGSMITH_PROJECT = "voltinha-ifood"`). Cada mensagem vira um trace com as chamadas ao Gemini e às funções (argumentos, resultado, tempo e erros), em *Tracing* → projeto `voltinha-ifood`. Telefones vão mascarados. Sem a chave, nada é enviado.
-4. **GitHub:** suba esta pasta para um repositório (sem o `secrets.toml`).
+**Dicas para a demonstração:**
+- Ligue **Simular data e hora** para mostrar restaurantes abertos e com fila fora do horário.
+- Não mande perguntas em sequência rápida: o plano grátis do Gemini aceita 15 pedidos por minuto.
+- Abra o link na véspera, para o Supabase não estar pausado.
 
-5. **Streamlit Community Cloud:** [share.streamlit.io](https://share.streamlit.io) → *Create app* → escolha o repositório e `app.py` → *Advanced settings* → *Secrets*: cole o conteúdo de `secrets.toml` com as chaves e a URI.
+## Próximos passos
 
-Dica para a apresentação: ligue **Simular data e hora** na barra lateral para mostrar o restaurante aberto e com fila, mesmo fora do horário.
-
-## Próximos passos (fora deste protótipo)
-
-- **Aviso de mesa pronta por WhatsApp.** É o canal certo para o Brasil e daria um motivo real para o cliente deixar o telefone. Ficou de fora porque a API oficial (WhatsApp Business Platform) exige conta empresarial verificada na Meta, número dedicado, modelos de mensagem aprovados e cobra por conversa iniciada pela empresa. Não cabe num protótipo grátis de 3 dias. O banco já guarda o telefone com consentimento, então é só ligar o envio quando o restaurante clicar em "Chamar próximo".
+- **Quem cancela demais:** usar o histórico da conta. Quem cancela com frequência fica só com a fila remota por um tempo, e o restaurante vê o aviso no painel.
+- **Aviso de mesa por WhatsApp:** a WhatsApp Business Platform exige conta empresarial verificada na Meta, número dedicado e modelos aprovados, e cobra por conversa. O banco já guarda o telefone com consentimento.
+- **Mapa de mesas:** o restaurante desenha o salão, e a reserva passa a escolher o ambiente.
+- **Garçom na palma da mão:** o Voltinha no salão, ligado ao Gestor de Pedidos do Portal do Parceiro.
+- **Escala:** levar o app para a infraestrutura do iFood e testar com poucos usuários antes de lançar.
+- **Acessibilidade:** Libras e controle por voz no celular e no totem.
