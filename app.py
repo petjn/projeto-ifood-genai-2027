@@ -369,6 +369,14 @@ CONSULTAS = {"buscar_restaurantes": "restaurantes", "buscar_prato": "cardápios"
 def resultado_em_texto(res):
     if not res.get("ok"):
         return "Não deu certo: " + str(res.get("erro") or res.get("motivo"))
+    if res.get("saiu_da_fila"):
+        return f"Pronto, você saiu da fila do {res['restaurante']} (senha {res['senha']})."
+    if res.get("cancelada"):
+        return (f"Reserva {res['codigo']} cancelada em {res['restaurante']} ({res['data'][8:10]}/{res['data'][5:7]} às "
+                f"{res['hora']}). A mesa ficou livre para outras pessoas.")
+    if res.get("chegada"):
+        nome = "" if res["nome"] in ("", "cliente") else f", {res['nome']}"
+        return f"Check-in feito! Bem-vindo{nome}. Reserva {res['codigo']} das {res['hora']} para {res['pessoas']} pessoas: já avisamos a casa."
     if "senha" in res:
         return (f"Pronto, você está na fila de {res['restaurante']}! **Anota aí! Sua senha é {res['senha']}.** "
                 + texto_da_espera(res["posicao"], res["espera_estimada_min"]))

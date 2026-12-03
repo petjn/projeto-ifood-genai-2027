@@ -381,17 +381,24 @@ class Ferramentas:
     def lista(self):
         """As funções que o modelo pode chamar. No totem, só as da própria casa (sem busca de outros restaurantes)."""
         if self.so_esta_casa:
-            return [self.ver_restaurante, self.ver_promocoes, self.entrar_na_fila, self.reservar_mesa, self.ativar_promocao]
+            return [self.ver_restaurante, self.ver_promocoes, self.entrar_na_fila, self.reservar_mesa, self.ver_reserva,
+                    self.fazer_checkin, self.cancelar_reserva, self.sair_da_fila, self.ativar_promocao]
         return [self.buscar_restaurantes, self.buscar_prato, self.ver_restaurante, self.ver_promocoes,
-                self.entrar_na_fila, self.reservar_mesa, self.ativar_promocao, self.mostrar_no_mapa]
+                self.entrar_na_fila, self.reservar_mesa, self.ver_reserva, self.cancelar_reserva, self.sair_da_fila, self.ativar_promocao,
+                self.mostrar_no_mapa]
 
     # ---------- confirmação na tela (o modelo não vê)
+
+    FRASE_DO_CONFIRMAR = {"reservar_mesa": "Deixei a reserva pronta", "entrar_na_fila": "Deixei sua entrada na fila pronta",
+                          "cancelar_reserva": "Deixei o cancelamento pronto", "sair_da_fila": "Deixei o cancelamento pronto",
+                          "fazer_checkin": "Deixei o check-in pronto", "ativar_promocao": "Deixei o cupom pronto"}
 
     def _aguardar_confirmacao(self, acao, descricao, **argumentos):
         self.pendente = {"acao": acao, "descricao": descricao, "argumentos": argumentos}
         return {"ok": True, "aguardando_confirmacao": True, "feito": False, "resumo": descricao,
                 "mensagem": "Ainda não está feito: só vale quando a pessoa tocar no botão Confirmar da tela. "
-                            "Diga que deixou pronto e que falta o toque (ex.: \"Deixei a reserva pronta, é só tocar em Confirmar\")."}
+                            f"Diga que deixou pronto e que falta o toque: \"{self.FRASE_DO_CONFIRMAR.get(acao, 'Deixei tudo pronto')}, "
+                            "é só tocar em Confirmar.\""}
 
     def confirmar_pendente(self):
         """Roda a ação pendente de verdade. Só a tela chama isto, quando a pessoa toca em Confirmar."""
@@ -884,7 +891,7 @@ class Ferramentas:
 
         def livres(slot):
             with self.banco.connect() as c:
-                usadas = c.execute(text("select pessoas from reservas where slot_id = :s and status = 'confirmada'"),
+                usadas = c.execute(text("select pessoas from reservas where slot_id = :s and status in ('confirmada', 'chegou')"),
                                    {"s": slot["id"]}).scalars().all()
             ocupadas = [m for p in usadas for m in mesas(p)]
             return min(slot[f"mesas_{m}_livres"] - ocupadas.count(m) for m in mesas(pessoas))
@@ -909,6 +916,163 @@ class Ferramentas:
                        "cod": codigo, "c": self.agora.isoformat(), "canal": self.canal})
         self.registro.append(f"Reserva: {nome} ({pessoas}p) em {r['nome']}, {data} {hora}")
         return {"ok": True, "codigo": codigo, "restaurante": r["nome"], "data": data, "hora": hora, "pessoas": pessoas}
+
+    def ver_reserva(self, codigo: str) -> dict:
+        """Consulta uma reserva pelo código que a pessoa informar (ex.: RES-E735). Só lê, não muda nada.
+        Devolve restaurante, dia, horário, quantas pessoas e a situação (inclusive se é para hoje, outro dia ou já passou).
+
+        Args:
+            codigo: código da reserva como a pessoa disse, ex.: RES-E735.
+        """
+        codigo, achada, erro = self._achar_reserva(codigo)
+        if erro:
+            return {"erro": erro}
+        r = next((x for x in CATALOGO["restaurantes"] if x["id"] == achada["restaurante_id"]), {"nome": "outro restaurante"})
+        data = str(achada["data"])[:10]
+        dias = (date.fromisoformat(data) - self.agora.date()).days
+        semana = ["segunda", "terça", "quarta", "quinta", "sexta", "sábado", "domingo"][date.fromisoformat(data).weekday()]
+        dia = "hoje" if dias == 0 else "amanhã" if dias == 1 else "ontem" if dias == -1 else f"{semana}, {data[8:10]}/{data[5:7]}"
+        passou = f"{data} {achada['hora']}" < self.agora.strftime("%Y-%m-%d %H:%M")
+        situacao = {"confirmada": "confirmada", "chegou": "a pessoa já fez o check-in", "cancelada": "cancelada"}.get(
+            achada["status"], achada["status"])
+        resposta = {"codigo": codigo, "restaurante": r["nome"], "dia": dia, "data": data, "hora": achada["hora"],
+                    "pessoas": achada["pessoas"], "situacao": situacao, "e_para_hoje": dias == 0,
+                    "ja_passou": passou and achada["status"] == "confirmada"}
+        if self.so_esta_casa:
+            if achada["restaurante_id"] != self.origem.get("id"):
+                resposta["aviso"] = f"esta reserva é do {r['nome']}, não deste restaurante; diga só isso, sem recomendar"
+            elif dias == 0 and achada["status"] == "confirmada":
+                resposta["chegada"] = "se a pessoa já está aqui, ofereça fazer o check-in (fazer_checkin)"
+        return resposta
+
+    def fazer_checkin(self, codigo: str) -> dict:
+        """Check-in de quem chegou com reserva para hoje neste restaurante (avisa a casa que a pessoa está na porta).
+        GRAVA no banco, depois do toque em Confirmar. Use quando a pessoa disser que chegou e tiver o código.
+
+        Args:
+            codigo: código da reserva, ex.: RES-E735.
+        """
+        codigo, achada, erro = self._achar_reserva(codigo)
+        if erro:
+            return {"erro": erro}
+        if achada["restaurante_id"] != self.origem.get("id"):
+            return {"erro": "esta reserva é de outro restaurante; o check-in só vale no restaurante da reserva"}
+        if str(achada["data"])[:10] != self.agora.date().isoformat():
+            return {"erro": "a reserva não é para hoje: diga para quando é (ver_reserva) e ofereça a fila ou uma reserva para hoje"}
+        if achada["status"] != "confirmada":
+            return {"erro": "check-in já feito" if achada["status"] == "chegou" else f"reserva {achada['status']}: não dá para fazer check-in"}
+        if self.pede_confirmacao:
+            return self._aguardar_confirmacao(
+                "fazer_checkin", f"Check-in da reserva {codigo}: hoje às {achada['hora']}, {achada['pessoas']} pessoas", codigo=codigo)
+        res = self.confirmar_chegada(codigo)
+        return {**res, "chegada": True} if res.get("ok") else res
+
+    def cancelar_reserva(self, codigo: str, telefone: str = "") -> dict:
+        """Cancela uma reserva confirmada que ainda não passou. GRAVA no banco, depois do toque em Confirmar.
+        A mesa volta a ficar livre para outras pessoas.
+
+        Args:
+            codigo: código da reserva, ex.: RES-E735.
+            telefone: celular da reserva, ex.: (11) 91234-5678. Peça só se a função disser que é preciso.
+        """
+        codigo, achada, erro = self._achar_reserva(codigo)
+        if erro:
+            return {"erro": erro}
+        if self.so_esta_casa and achada["restaurante_id"] != self.origem.get("id"):
+            return {"erro": "esta reserva é de outro restaurante; aqui só dá para cancelar reservas desta casa"}
+        if achada["status"] != "confirmada":
+            return {"erro": "a reserva já teve check-in e não dá mais para cancelar" if achada["status"] == "chegou"
+                            else f"a reserva já está {achada['status']}"}
+        data = str(achada["data"])[:10]
+        if f"{data} {achada['hora']}" <= self.agora.strftime("%Y-%m-%d %H:%M"):
+            return {"erro": "o horário da reserva já passou; não dá mais para cancelar"}
+        # Só quem fez a reserva cancela: se ela tem telefone, ele precisa bater (no celular, vale o telefone da conta)
+        if _digitos(achada["telefone"] or ""):
+            conta = getattr(self, "conta", None)
+            telefone = telefone or (conta["telefone"] if conta and not self.so_esta_casa else "")
+            if not telefone:
+                return {"erro": "para cancelar, peça o celular usado na reserva (não repita nenhum número)"}
+            telefone, erro_tel = celular(telefone)
+            if erro_tel:
+                return {"erro": erro_tel}
+            if _digitos(telefone) != _digitos(achada["telefone"]):
+                return {"erro": "esse celular não é o da reserva; só quem fez a reserva pode cancelar"}
+        r = next((x for x in CATALOGO["restaurantes"] if x["id"] == achada["restaurante_id"]), {"nome": "restaurante"})
+        if self.pede_confirmacao:
+            return self._aguardar_confirmacao(
+                "cancelar_reserva", f"Cancelar a reserva {codigo} em {r['nome']}: {data[8:10]}/{data[5:7]} às {achada['hora']}, "
+                                    f"{achada['pessoas']} pessoas", codigo=codigo, telefone=telefone)
+        with self.banco.begin() as c:
+            c.execute(text("update reservas set status = 'cancelada' where upper(codigo) = :cod and status = 'confirmada'"),
+                      {"cod": codigo})
+        self.registro.append(f"Cancelamento: reserva {codigo}")
+        return {"ok": True, "cancelada": True, "codigo": codigo, "restaurante": r["nome"], "data": data, "hora": achada["hora"]}
+
+    def sair_da_fila(self, senha: str, restaurante: str = "", telefone: str = "") -> dict:
+        """Tira a pessoa da fila de hoje (cancela a posição). GRAVA no banco, depois do toque em Confirmar.
+
+        Args:
+            senha: senha da fila que a pessoa recebeu, ex.: C12 ou T7.
+            restaurante: nome ou id. Vazio = o restaurante do totem ou, no celular, o único onde essa senha está na fila hoje.
+            telefone: celular usado na fila, ex.: (11) 91234-5678. Peça só se a função disser que é preciso.
+        """
+        senha = re.sub(r"[^A-Z0-9]", "", str(senha or "").upper())[:6]
+        if not re.fullmatch(r"[CT]\d{1,4}", senha):
+            return {"erro": "senha inválida: ela tem uma letra C ou T e um número (ex.: C12). Peça para a pessoa conferir"}
+        alvo = None
+        if restaurante or self.so_esta_casa:
+            alvo = self._achar(restaurante)
+            if not alvo:
+                return {"erro": self._nao_achei(restaurante)}
+        inicio_do_dia = self.agora.replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
+        with self.banco.connect() as c:
+            linhas = c.execute(text("select id, restaurante_id, pessoas, telefone, status from fila_entradas "
+                                    "where id like :prefixo and criado_em >= :inicio and status in ('aguardando', 'chamado')"
+                                    + (" and restaurante_id = :r" if alvo else "")),
+                               {"prefixo": f"f{senha}-%", "inicio": inicio_do_dia, "r": alvo["id"] if alvo else None}).mappings().all()
+        if not linhas:
+            return {"erro": f"não achei a senha {senha} na fila de hoje" + (f" do {alvo['nome']}" if alvo else "")
+                            + ". Peça para a pessoa conferir a senha" + ("" if alvo else " e o restaurante")}
+        conta = getattr(self, "conta", None)
+        if len(linhas) > 1 and conta and not self.so_esta_casa:  # no celular, a da própria conta desempata
+            linhas = [l for l in linhas if _digitos(l["telefone"] or "") == _digitos(conta["telefone"])] or linhas
+        if len(linhas) > 1:
+            return {"erro": "essa senha está na fila de mais de um restaurante hoje: pergunte em qual"}
+        entrada = linhas[0]
+        if _digitos(entrada["telefone"] or ""):  # só quem entrou na fila sai dela (no celular, vale o telefone da conta)
+            telefone = telefone or (conta["telefone"] if conta and not self.so_esta_casa else "")
+            if not telefone:
+                return {"erro": "para sair da fila, peça o celular usado na fila (não repita nenhum número)"}
+            telefone, erro_tel = celular(telefone)
+            if erro_tel:
+                return {"erro": erro_tel}
+            if _digitos(telefone) != _digitos(entrada["telefone"]):
+                return {"erro": "esse celular não é o da fila; só quem entrou na fila pode sair dela"}
+        r = next((x for x in CATALOGO["restaurantes"] if x["id"] == entrada["restaurante_id"]), {"nome": "restaurante"})
+        if self.pede_confirmacao:
+            return self._aguardar_confirmacao(
+                "sair_da_fila", f"Sair da fila do {r['nome']}: senha {senha}, {entrada['pessoas']} pessoas",
+                senha=senha, restaurante=entrada["restaurante_id"], telefone=telefone)
+        with self.banco.begin() as c:
+            c.execute(text("update fila_entradas set status = 'cancelado' where id = :id and status in ('aguardando', 'chamado')"),
+                      {"id": entrada["id"]})
+        self.registro.append(f"Saiu da fila: {senha} em {r['nome']}")
+        return {"ok": True, "saiu_da_fila": True, "senha": senha, "restaurante": r["nome"]}
+
+    def _achar_reserva(self, codigo):
+        """(código normalizado, linha da reserva, erro). Aceita "res e735", "E735" ou "RES-E735"."""
+        bruto = re.sub(r"[^A-Z0-9]", "", str(codigo or "").upper())[:12]
+        codigo = "RES-" + (bruto[3:] if bruto.startswith("RES") else bruto)
+        if len(codigo) != 8:
+            return codigo, None, "código inválido: ele tem o formato RES- e 4 letras ou números (ex.: RES-E735). Peça para conferir"
+        with self.banco.connect() as c:
+            achada = c.execute(text("select v.restaurante_id, v.pessoas, v.status, s.data, s.hora, u.telefone from reservas v "
+                                    "join reserva_slots s on s.id = v.slot_id left join usuarios u on u.id = v.usuario_id "
+                                    "where upper(v.codigo) = :cod"),
+                               {"cod": codigo}).mappings().first()
+        if not achada:
+            return codigo, None, f"não achei reserva com o código {codigo}. Peça para a pessoa conferir o código"
+        return codigo, achada, None
 
     def mostrar_no_mapa(self, restaurantes: list[str] = [], todos: bool = False) -> dict:
         """Muda o mapa que fica acima da conversa no celular. Use quando a pessoa pedir para ver lugares no mapa
