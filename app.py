@@ -24,7 +24,7 @@ import copiloto
 import mapa
 import observabilidade
 from porques import PORQUES
-from ferramentas import (CATALOGO, DIAS, senha_da_fila, texto_da_espera, PASTA as PASTA_DADOS, MAX_PESSOAS, RESTAURANTES, Ferramentas, celular, conectar_banco,
+from ferramentas import (CATALOGO, DIAS, MAX_NOME, senha_da_fila, texto_da_espera, PASTA as PASTA_DADOS, MAX_PESSOAS, RESTAURANTES, Ferramentas, celular, conectar_banco,
                          banco_conecta, origem_da_localizacao, origem_do_bairro,
                          promocoes_do_copiloto, situacao_da_promocao)
 
@@ -179,7 +179,9 @@ def novo_atendimento(chave, criar):
         if qual == "totem":
             st.session_state.modo = "inicio"
         encerrar_conversa(qual)
-    return st.session_state[f"atendimento_{qual}"]
+    atendimento = st.session_state[f"atendimento_{qual}"]
+    atendimento.agora = agora  # o relógio anda: sem isso, quem abriu às 17h continuaria vendo "fechado" às 20h35
+    return atendimento
 
 
 # ----------------------------------------------------------------- celular: antes de sair (único lugar com o agente)
@@ -435,6 +437,7 @@ def tela_totem():
     elif modo == "voltinha":
         if "totem_ferramentas" not in st.session_state:  # mesmo agente do celular, preso a esta casa pelo código
             st.session_state.totem_ferramentas = Ferramentas(r, agora, banco(), clima_simulado_ou_real(r), canal="totem", com_agente=True)
+        st.session_state.totem_ferramentas.agora = agora  # mesmo motivo: o horário acompanha o relógio
         conversa_com_voltinha(st.session_state.totem_ferramentas, "totem", chave,
                               f"Oi! Sou o **Voltinha**. Posso te contar do cardápio e dos benefícios daqui, "
                               "te colocar na fila ou ver sua reserva. Fala comigo!")
@@ -448,7 +451,7 @@ def tela_totem():
         with st.form("mesa"):
             lugares = ["Salão"] + (["Área externa"] if r["area_externa"] else [])
             lugar = st.radio("Onde prefere sentar?", lugares, horizontal=True)
-            nome = st.text_input("Seu nome")
+            nome = st.text_input("Seu nome", max_chars=MAX_NOME)
             pessoas = st.number_input("Quantas pessoas?", 1, MAX_PESSOAS, value=None, placeholder="Digite de 1 a 10",
                                       help="Até 10 pessoas, o padrão do Comer Fora.")
             telefone = telefone_com_consentimento("mesa", "Telefone: guardamos seu Cashback e cupons (opcional)")
@@ -465,7 +468,7 @@ def tela_totem():
         if info["aberto_agora"]:
             st.info(f"Sem mesa livre agora. Entre na fila: a espera é de uns {info['espera_estimada_min']} min.")
         with st.form("fila"):
-            nome = st.text_input("Nome para chamar")
+            nome = st.text_input("Nome para chamar", max_chars=MAX_NOME)
             pessoas = st.number_input("Quantas pessoas?", 1, MAX_PESSOAS, value=None, placeholder="Digite de 1 a 10",
                                       help="Até 10 pessoas, o padrão do Comer Fora.")  # sem valor pronto: a pessoa informa
             telefone = telefone_com_consentimento("fila", "Telefone: avisamos quando a mesa estiver pronta (opcional)")
@@ -604,9 +607,11 @@ def tela_copiloto(r):
         "Cada quadrado mostra quantas mesas costumam estar esperando na fila naquele dia da semana e naquela hora. "
         "É a média das semanas do histórico de espera para aquele dia e hora (não a média dos 7 dias juntos). "
         "Nesta demo o histórico é simulado; num restaurante real, viria das entradas na fila feitas pelo totem e pelo celular. "
-        f"Verde = horário vazio: até {copiloto._num(limite)} mesas na fila (veja a ajuda da tabela abaixo)."))
-    # Mapa de calor com o mesmo critério da tabela: cada quadrado é um dia e uma hora, e verde = vazio (entra na tabela).
-    # (Antes era um gráfico de barras com a média de todos os dias, que não batia com a tabela, feita dia a dia.)
+        f"Verde = horário vazio: o pico é o dia e hora mais cheios do histórico ({pico} mesas na fila), e um quadrado fica "
+        f"verde quando tem até 1/4 disso ({copiloto._num(limite)} mesas). É nesses horários que uma promoção ajuda a trazer "
+        "clientes, e é deles que o Copiloto tira a sugestão abaixo. A conta é feita por regra, sem IA."))
+    # Mapa de calor: cada quadrado é um dia e uma hora, e verde = vazio (até 1/4 do pico). Substituiu o gráfico de barras
+    # e a tabela "Horários vazios", que repetia o que os quadrados verdes já mostram.
     calor = pd.DataFrame(copiloto.movimento_por_dia_e_hora(r["id"]))
     if not calor.empty:
         calor["situacao"] = calor.mesas.map(lambda m: "vazio" if m <= limite else "movimentado")
@@ -621,20 +626,17 @@ def tela_copiloto(r):
         numeros = base.mark_text(fontSize=12).encode(
             text="mesas:Q", color=alt.condition(alt.datum.situacao == "vazio", alt.value("white"), alt.value("#3c1d1b")))
         st.altair_chart((quadros + numeros).properties(height=230), width="stretch")
-    st.markdown(f"**Horários vazios** (até {copiloto._num(limite)} mesas na fila, os quadrados verdes)", help=(
-        f"O pico é o dia e hora mais cheios do histórico: {pico} mesas na fila. Um horário entra nesta tabela nos dias em que "
-        f"tem até 1/4 disso ({copiloto._num(limite)} mesas). A coluna \"dias\" diz em quais dias da semana isso acontece, e a "
-        "última coluna é a média desses dias. São os horários em que uma promoção ajuda a trazer clientes, e é deles "
-        "que o Copiloto tira a sugestão abaixo. A conta é feita por regra, sem IA."))
-    tabela = pd.DataFrame(vazios)
-    if not tabela.empty:
-        tabela["grupos_medios"] = tabela.grupos_medios.map(copiloto._num)  # 1,5 com vírgula
-    st.dataframe(tabela.rename(columns={"grupos_medios": "mesas na fila em média"}), hide_index=True, width="stretch")
-
-    proposta = copiloto.sugerir(banco(), r["id"])
+    proposta = copiloto.sugerir(banco(), r["id"])  # sem escolha, o horário mais vazio
     if proposta:
         with st.container(border=True):
-            st.markdown("**Sugestão para o horário mais vazio**")
+            st.markdown("**Sugestão de promoção para um horário vazio**")
+            # Todos os horários verdes do mapa de calor podem receber promoção; o primeiro da lista é o mais vazio.
+            opcoes = sorted(vazios, key=lambda v: (v["grupos_medios"], v["hora"]))
+            escolha = st.selectbox("Horário vazio", opcoes, key=f"hora_{r['id']}",
+                                   format_func=lambda v: f"{v['hora']} · {v['dias']} · {copiloto._num(v['grupos_medios'])} "
+                                                         f"{'mesa' if v['grupos_medios'] <= 1 else 'mesas'} na fila em média",
+                                   help="São os quadrados verdes do mapa de calor. O primeiro é o mais vazio.")
+            proposta = copiloto.sugerir(banco(), r["id"], int(escolha["hora"][:2])) or proposta
             st.caption("Por quê: " + proposta.justificativa)
             tipo = st.radio("Oferta", ["Cortesia de um prato", "Desconto"], horizontal=True, key=f"tipo_{r['id']}")
             if tipo == "Desconto":

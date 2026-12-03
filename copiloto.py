@@ -75,8 +75,9 @@ def pratos(banco, restaurante_id):
     return sorted(pratos_do_restaurante(banco, restaurante_id), key=lambda p: p["preco"])
 
 
-def sugerir(banco, restaurante_id):
-    """Sugestão por regra para o horário mais vazio. Devolve None se não houver horário vazio."""
+def sugerir(banco, restaurante_id, hora=None):
+    """Sugestão por regra para um horário vazio: o que o dono escolheu (hora, ex.: 18) ou, sem escolha, o mais vazio.
+    Devolve None se não houver horário vazio."""
     hist = [e for e in CATALOGO["espera_historica"] if e["restaurante_id"] == restaurante_id]
     if not hist or not pratos(banco, restaurante_id):
         return None
@@ -84,8 +85,9 @@ def sugerir(banco, restaurante_id):
     vazios = [e for e in hist if e["grupos_na_fila_media"] <= limite_de_vazio(pico)]
     if not vazios:
         return None
-    menor = min(vazios, key=lambda e: (e["grupos_na_fila_media"], e["hora"]))
-    hora, dias, inicio, fim = menor["hora"], [], None, None
+    if hora not in {e["hora"] for e in vazios}:
+        hora = min(vazios, key=lambda e: (e["grupos_na_fila_media"], e["hora"]))["hora"]
+    dias, inicio, fim = [], None, None
     for e in sorted(vazios, key=lambda e: e["dia_semana"]):
         if e["hora"] != hora:
             continue

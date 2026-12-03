@@ -242,6 +242,7 @@ def declarar(chave_api, funcao):
 
 def criar_conversa(chave_api, modelo, ferramentas):
     ferramentas.modelo = modelo  # para os metadados do trace
+    ferramentas.hora_do_prompt = ferramentas.agora  # o prompt traz a hora em que a conversa começou
     ferramentas.id_conversa = str(uuid.uuid4())  # agrupa os turnos desta conversa no LangSmith (aba Threads)
     return cliente_gemini(chave_api).chats.create(
         model=modelo,
@@ -302,6 +303,15 @@ def _enviar(conversa, conteudo, rodada, ferramentas):
     return resposta
 
 
+def _com_hora_atual(mensagem, ferramentas):
+    """Se a conversa já dura 15 min ou mais, avisa o modelo da hora atual (o prompt guarda a hora do começo).
+    A nota vai só para o modelo: a fala da pessoa, usada nas travas, fica como ela escreveu."""
+    inicio, agora = getattr(ferramentas, "hora_do_prompt", None), ferramentas.agora
+    if inicio is None or abs((agora - inicio).total_seconds()) < 15 * 60:
+        return mensagem
+    return f"[Nota do sistema: agora é {DIAS[agora.weekday()]}, {agora.strftime('%d/%m')} às {agora.strftime('%H:%M')}.]\n{mensagem}"
+
+
 def _perguntar(conversa, mensagem, ferramentas):
     permitidas = {funcao.__name__: funcao for funcao in ferramentas.lista()}
     usadas = []
@@ -312,7 +322,7 @@ def _perguntar(conversa, mensagem, ferramentas):
     ferramentas.falas = (getattr(ferramentas, "falas", None) or []) + [mensagem]  # a fila e a reserva conferem se a quantidade foi dita
     if ferramentas.perguntas > LIMITE_PERGUNTAS or getattr(ferramentas, "funcoes", 0) >= LIMITE_FUNCOES:
         return "Esta conversa chegou ao limite. Recarregue a página para começar outra.", [], "limite_da_conversa"
-    resposta = _enviar(conversa, mensagem, 1, ferramentas)
+    resposta = _enviar(conversa, _com_hora_atual(mensagem, ferramentas), 1, ferramentas)
     for rodada in range(5):
         if not resposta.function_calls:
             break

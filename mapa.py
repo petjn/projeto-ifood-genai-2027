@@ -13,7 +13,7 @@ import re
 import folium
 from streamlit_folium import st_folium
 
-from ferramentas import CATALOGO, _distancia_m, _normalizar
+from ferramentas import CATALOGO, _distancia_m, _minutos, _normalizar
 
 RAIO_M = 2500  # sem filtro, mostra o que está a até 2,5 km...
 MINIMO = 8  # ...ou, se houver poucos, os 8 mais perto
@@ -67,10 +67,30 @@ def restaurantes_do_mapa(origem, destaque):
     return [r for i, r in enumerate(perto) if i < MINIMO or _distancia_m(origem, r) <= RAIO_M]
 
 
+def _turnos(r, dia):
+    """Turnos do restaurante num dia da semana (1 = segunda), em ordem: [("11:30", "15:00"), ("18:30", "23:00")]."""
+    return sorted((h["abre"], h["fecha"]) for h in CATALOGO["horarios"] if h["restaurante_id"] == r["id"] and h["dia_semana"] == dia)
+
+
+def _fecha_as(r, agora):
+    """Hora em que fecha o turno aberto agora (inclui o turno de ontem que passa da meia-noite). None se não achar."""
+    dia, minuto = agora.isoweekday(), _minutos(agora.strftime("%H:%M"))
+    ontem = 7 if dia == 1 else dia - 1
+    for abre, fecha in _turnos(r, dia):
+        a, fe = _minutos(abre), _minutos(fecha)
+        if a <= minuto < fe or (fe < a and minuto >= a):
+            return fecha
+    for abre, fecha in _turnos(r, ontem):
+        if _minutos(fecha) < _minutos(abre) and minuto < _minutos(fecha):
+            return fecha
+    return None
+
+
 def informacoes(f, r):
     """O que a janela mostra, calculado com as regras do atendimento f (sem ler a fila, que custaria 1 consulta por casa)."""
     aberto = f._aberto(r)
     return {"aberto_agora": aberto, "abre": None if aberto else f._proxima_abertura(r),
+            "fecha": _fecha_as(r, f.agora) if aberto else None, "horario_hoje": _turnos(r, f.agora.isoweekday()),
             "gasto_medio": f"em média R$ {r['ticket_medio']:.0f} por pessoa",
             "beneficios_hoje": f._beneficios_em_texto(r), "distancia_m": _distancia_m(f.origem, r)}
 
@@ -78,17 +98,22 @@ def informacoes(f, r):
 def janela(r, info):
     """Conteúdo da janela que abre ao tocar no ícone (HTML escapado: o texto vem da base)."""
     e = html.escape
-    situacao = "🟢 Aberto agora" if info["aberto_agora"] else f"🔴 Fechado · abre {e(info.get('abre') or 'em breve')}"
+    if info["aberto_agora"]:
+        situacao = "🟢 Aberto agora" + (f" · fecha às {e(info['fecha'])}" if info.get("fecha") else "")
+    else:
+        situacao = f"🔴 Fechado · abre {e(info.get('abre') or 'em breve')}"
+    turnos = info.get("horario_hoje") or []
+    hoje = " · ".join(f"{e(a)}–{e(fe)}" for a, fe in turnos) if turnos else "fechado"
     # na janela, só o nome de cada benefício (a condição completa o Voltinha explica na conversa)
     nomes = list(dict.fromkeys(b.split(":")[0].replace("Ganhe ", "") for b in info["beneficios_hoje"]))
     beneficios = " · ".join(e(n) for n in nomes)
     distancia = info["distancia_m"]
     longe = f"{distancia} m" if distancia < 1000 else f"{distancia / 1000:.1f} km".replace(".", ",")
     rota = f"https://www.google.com/maps/search/?api=1&query={r['lat']},{r['lng']}"
-    return (f"<div style='font-family:sans-serif;font-size:13px;line-height:1.4;max-height:210px;overflow-y:auto'>"
+    return (f"<div style='font-family:sans-serif;font-size:13px;line-height:1.4;max-height:150px;overflow-y:auto'>"
             f"<b style='font-size:15px'>{e(r['nome'])}</b><br>"
             f"{e(r['culinaria'])} · ⭐ {str(r['nota']).replace('.', ',')} · {longe} daqui<br>"
-            f"{e(info['gasto_medio'])}<br>{situacao}"
+            f"{e(info['gasto_medio'])}<br>{situacao}<br>🕒 Hoje: {hoje}"
             + (f"<br><b>Benefícios hoje:</b> {beneficios}<br>" if beneficios else "<br>")
             + f"📍 {e(r['endereco'])} - {e(r['bairro'])}<br>"
             f"<a href='{rota}' target='_blank' rel='noopener'>Abrir no mapa</a></div>")
